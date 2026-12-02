@@ -1,0 +1,88 @@
+% demo-sidebar.tex -- Demonstrates all three note types (\atxnote, \atxquote,
+% \atxmemo), multi-paragraph notes with embedded figures, and auto-floating.
+\documentclass{article}
+\usepackage{annotex}
+\usepackage{amsmath}
+
+\annotexsetup{
+  sidebar       = true,
+  sidebar-side  = right,
+  sidebar-width = 0.28,
+  sidebar-bg    = gray!5,
+  grid          = false,
+  note-style    = leftbar,
+  connector     = true,
+  numbering     = continuous,
+}
+
+\begin{document}
+\annotexload[pages=1-2]{sample-source.pdf}
+
+%% Page 1: All three note types + multi-paragraph + image insertion
+\begin{annotexpage}{1}
+  % Type 3: Pure unanchored memo (first note -> pinned to top!)
+  \atxmemo{%
+    \textbf{Reading Summary:} High-order Chebyshev adaptive mesh refinement with
+    local modal decay indicators. Key advantage: $<2\%$ overhead.%
+  }
+
+  % Type 2: Vector-PDF multi-line sentence search + yellow highlight + badge
+  \atxquote{introduce a hierarchical refinement workflow that automatically concentrates basis functions near sharp gradients}{%
+    \textbf{Core Contribution:} Notice how \texttt{\string\atxquote} locates
+    this multi-line sentence directly in the vector PDF, highlights both lines
+    in yellow, and places the badge right beside it.%
+  }
+
+  % Type 1: Coordinate note at Equation (1) with decimal row/col + multi-paragraph + image!
+  \atxnote{45.5}{53.0}{%
+    \textbf{Modal Decay Indicator:} The trailing three modes ($N-2 \dots N$)
+    measure unresolved spectral energy cleanly.
+
+    Empirical decay curves compare adaptive refinement against a uniform
+    baseline below:
+
+    \smallskip
+    \includegraphics[width=\linewidth]{sample-chart.pdf}%
+  }
+
+  % Type 3: Follow-up unanchored memo immediately following note 3
+  \atxmemo{%
+    \textbf{Follow-up Memo:} Because this \texttt{\string\atxmemo} appears
+    immediately after Note~3, it follows right underneath Note~3 automatically.%
+  }
+
+  % Type 1: Coordinate note on Figure 1
+  \atxnote{58.5}{42.5}{%
+    Localized cluster around $x \approx 6.55$ resolves the steep Gaussian peak
+    without wasting grid points on the flat tails.%
+  }
+\end{annotexpage}
+
+%% Page 2: Dense annotations triggering automatic anti-collision floating!
+\begin{annotexpage}[note-style=card, float-mode=cascade]{2}
+  \atxquote{linear advection with a steep Gaussian profile}{%
+    Benchmark~1 tests transport of a smooth localized pulse.%
+  }
+  \atxquote{adjacent child elements must be merged back into a single parent element}{%
+    Coarsening is essential when moving fronts leave a refined zone; $L^2$
+    projection prevents high-frequency ringing.%
+  }
+  \atxquote{prevents spurious high-frequency oscillations from re-entering the solution}{%
+    Closely spaced anchor! Because Note~6 and Note~7 share nearby rows,
+    \texttt{annotex} automatically floats Note~7 downward without overlap.%
+  }
+  \atxnote{42.0}{60.0}{%
+    Speedup scales from $5.3\times$ to $7.1\times$ while holding $L^\infty$
+    error below $10^{-8}$.%
+  }
+  \atxnote{46.5}{74.0}{%
+    L1 cache residency of small element operators explains why runtime speedup
+    closely tracks DoF reduction.%
+  }
+  \atxquote{integrating asynchronous time stepping with local Courant numbers}{%
+    Promising future direction: avoids global CFL bottleneck induced by tiny
+    refined cells.%
+  }
+\end{annotexpage}
+
+\end{document}

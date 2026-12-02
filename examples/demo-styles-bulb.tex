@@ -1,0 +1,102 @@
+% demo-styles-bulb.tex -- Demonstrates left sidebar, custom marker styles
+% (bold, underline, colors, shapes, custom cmd), per-page inherit=false with
+% continuous numbering, and numbering=none (highlighted yellow lightbulb!).
+\documentclass{article}
+\usepackage{annotex}
+
+% Custom user marker macro example (pure LaTeX/xcolor -- safe inside TikZ nodes)
+\newcommand{\mybadge}[1]{%
+  \setlength{\fboxsep}{1.6pt}%
+  \colorbox{teal!80!black}{\color{white}\sffamily\scriptsize\bfseries\,#1\,}%
+}
+
+\annotexsetup{
+  sidebar       = true,
+  sidebar-side  = left,
+  sidebar-width = 4.6cm,
+  sidebar-bg    = blue!4,
+  grid          = false,
+  note-style    = card,
+  note-bg       = white,
+  note-accent-color = blue!55!black,
+  numbering     = continuous,
+}
+
+\begin{document}
+\annotexload[pages=1-3]{sample-source.pdf}
+
+%% Page 1: Left sidebar + customized markers (bold, underline, shapes, colors, custom cmd)
+\begin{annotexpage}{1}
+  % Default marker: black, non-bold, yellow highlight in circle
+  \atxnote{20.5}{12.0}{%
+    Default marker: circle, black text, non-bold, yellow highlight.%
+  }
+
+  % Bold + underlined crimson marker in rounded box
+  \atxquote[
+    marker-shape     = rounded,
+    marker-color     = red!80!black,
+    marker-highlight = yellow!90,
+    marker-bold      = true,
+    marker-underline = true,
+    marker-border    = red!70!black,
+    highlight-color  = orange!75!yellow,
+  ]{lightweight a posteriori error indicator}{%
+    Custom marker: bold, underlined crimson text inside a rounded box with
+    orange-yellow highlight.%
+  }
+
+  % Custom user macro badge via marker-cmd
+  \atxnote[marker-cmd=\mybadge]{45.5}{26.0}{%
+    Completely custom marker rendered via \texttt{marker-cmd=\string\mybadge}.%
+  }
+
+  % Pure highlight without note (\atxhl) + manual box highlight (\atxrect)
+  \atxhl[highlight-color=green!60!yellow, highlight-style=underline]{less than 2\% overhead per time step}
+  \atxrect[highlight-color=cyan!60, highlight-opacity=0.28]{53.5}{22.5}{63.8}{77.0}
+\end{annotexpage}
+
+%% Page 2: Unnumbered mode (`numbering=none`) -> highlighted yellow lightbulb!
+%% Note: Because this page uses `numbering=none`, the global counter stays at 3,
+%% so Page 3 seamlessly continues at 4!
+\begin{annotexpage}[
+  numbering    = none,
+  sidebar-side = right,
+  sidebar-bg   = yellow!6,
+  note-style   = leftbar,
+  note-accent-color = orange!80!black,
+  connector    = true,
+]{2}
+  \atxquote{evaluate the adaptive spectral solver on three benchmark problems}{%
+    With \texttt{numbering=none}, every \texttt{\string\atxquote} and
+    \texttt{\string\atxnote} marker automatically becomes a highlighted yellow
+    lightbulb!%
+  }
+  \atxnote{34.5}{78.0}{%
+    Coordinate-based note with the highlighted yellow lightbulb marker at
+    $(34.5,\,78.0)$.%
+  }
+  \atxmemo{%
+    Unanchored memo in unnumbered mode: no marker in the PDF body, matching
+    mini lightbulb in the margin.%
+  }
+\end{annotexpage}
+
+%% Page 3: inherit=false resets visuals to clean package defaults (right 1/4 sidebar,
+%% grid ON), while preserving continuous numbering from Page 1 (starts at 4)!
+\begin{annotexpage}[inherit=false]{3}
+  \annotexsetup{
+    opacity = 0.25,
+    note-style = plain,
+  }
+  \atxnote{18.0}{60.0}{%
+    \textbf{Local Reset + Continuous Numbering:} Page~3 set
+    \texttt{inherit=false} and called \texttt{\string\annotexsetup} locally
+    inside \texttt{annotexpage}, yet numbering still continues smoothly at~4!%
+  }
+  \atxnote{35.0}{55.0}{%
+    Second note on this locally customized page continues cleanly at~5.%
+  }
+\end{annotexpage}
+
+\end{document}

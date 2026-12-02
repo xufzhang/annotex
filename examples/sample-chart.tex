@@ -1,0 +1,15 @@
+% sample-chart.tex -- Small vector chart embedded inside margin note demos.
+% Part of the `annotex` package examples (LPPL 1.3c+).
+\documentclass[tikz,border=4pt]{standalone}
+\begin{document}
+\begin{tikzpicture}[x=1.0cm, y=0.75cm, font=\sffamily\scriptsize]
+  \draw[->, black!70, line width=0.6pt] (0,0) -- (3.6,0) node[right] {$t$};
+  \draw[->, black!70, line width=0.6pt] (0,0) -- (0,2.2) node[above] {$E(t)$};
+  \draw[blue!75!black, line width=1.1pt, smooth]
+    plot coordinates {(0.2,1.9) (0.7,1.25) (1.3,0.82) (2.0,0.52) (2.8,0.34) (3.4,0.24)};
+  \draw[orange!85!black, line width=1.0pt, dashed, smooth]
+    plot coordinates {(0.2,1.9) (0.7,1.52) (1.3,1.18) (2.0,0.92) (2.8,0.74) (3.4,0.62)};
+  \node[blue!75!black, anchor=west] at (1.5,0.28) {Adaptive};
+  \node[orange!85!black, anchor=west] at (1.6,1.25) {Baseline};
+\end{tikzpicture}
+\end{document}

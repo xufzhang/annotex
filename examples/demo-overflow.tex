@@ -1,0 +1,66 @@
+% demo-overflow.tex -- Demonstrates automatic font-size shrinking (`auto-fit=true`,
+% default) so dense notes all fit inside the designated sidebar on ONE page without
+% extra pages, contrasted with forced fixed font size (`auto-fit=false`) clipped
+% cleanly at the exact container boundary on Page 2.
+\documentclass{article}
+\usepackage{annotex}
+
+\annotexsetup{
+  sidebar        = true,
+  sidebar-side   = right,
+  sidebar-width  = 0.25,
+  grid           = false,
+  note-style     = card,
+  note-font-size = 8.5pt,
+  float-mode     = balanced,
+  auto-fit       = true,
+  numbering      = per-page,
+  start-number   = 1,
+}
+
+\begin{document}
+\annotexload[pages=1-2]{sample-source.pdf}
+
+%% Page 1: 12 dense notes (exceeding 8.5pt capacity) -> auto-fit shrinks font size
+%% automatically so ALL 12 notes fit comfortably inside the 1/4 sidebar on Page 1!
+\begin{annotexpage}{1}
+  \atxnote{14}{60}{Note~1: Overview of adaptive spectral methods and high-order convergence properties for PDEs with sharp localized features, boundary layers, and steep internal shock fronts.}
+  \atxnote{22}{70}{Note~2: Detailed discussion of modal decay rates in Chebyshev expansions and how trailing coefficients detect unresolved gradients reliably across varying polynomial degrees.}
+  \atxnote{32}{65}{Note~3: Comparison between $h$-refinement, $p$-refinement, and hybrid $hp$-refinement strategies in multi-scale fluid dynamics and acoustic scattering benchmarks.}
+  \atxnote{40}{75}{Note~4: Stability analysis of the splitting operator under explicit Runge--Kutta time integration, including CFL constraints on the finest locally refined child elements.}
+  \atxnote{48}{78}{%
+    Note~5: Visual convergence profile comparing adaptive vs.\ baseline decay:
+
+    \smallskip
+    \includegraphics[width=\linewidth]{sample-chart.pdf}%
+  }
+  \atxnote{58}{65}{Note~6: Overhead budget on distributed memory clusters remains below 2\% because error evaluation is strictly element-local with zero global collective communication.}
+  \atxnote{66}{70}{Note~7: Mesh grading near the Gaussian peak maintains smooth element size transitions between coarse background subdomains and fine feature-tracking clusters.}
+  \atxnote{72}{65}{Note~8: Coarsening relies on $L^2$-orthogonal projection so conservation laws remain exact and no spurious high-frequency Gibbs oscillations re-enter the solution.}
+  \atxnote{78}{60}{Note~9: With \texttt{auto-fit=true} (the default), \texttt{annotex} automatically scales down the note font size so every note fits cleanly inside the page with zero extra pages!}
+  \atxnote{84}{58}{Note~10: All twelve notes remain crisp, full-width, and strictly inside the designated sidebar bounds.}
+  \atxnote{88}{55}{Note~11: Additional cross-reference to Section~2 benchmarks confirming $5.3\times$--$7.1\times$ wall-clock speedups on modern CPUs with L1 cache residency.}
+  \atxnote{92}{52}{Note~12: Final summary remark fitted seamlessly onto the same page without overflowing or spawning continuation pages.}
+\end{annotexpage}
+
+%% Page 2: Forced fixed large font size (`auto-fit=false, note-font-size=12pt`):
+%% overflows are cleanly truncated/clipped at the exact container boundary!
+\begin{annotexpage}[
+  auto-fit       = false,
+  note-font-size = 12pt,
+  note-style     = card,
+  sidebar-bg     = gray!5,
+]{2}
+  \atxnote{12}{55}{Forced 12pt Note~1: When \texttt{auto-fit=false}, the user-specified \texttt{note-font-size} is strictly preserved without automatic shrinking.}
+  \atxnote{22}{65}{Forced 12pt Note~2: Every note stays strictly within the left and right boundaries of the sidebar.}
+  \atxnote{32}{60}{Forced 12pt Note~3: Additional commentary on dynamic coarsening and $L^2$-orthogonal filtering for conservation laws.}
+  \atxnote{44}{68}{Forced 12pt Note~4: Runtime benchmark speedup reaches $7.1\times$ on viscous Burgers flow at $\nu = 10^{-3}$.}
+  \atxnote{56}{62}{Forced 12pt Note~5: Hardware-aware matrix-matrix batching accelerates small element operators on GPUs.}
+  \atxnote{68}{58}{Forced 12pt Note~6: Asynchronous local time stepping removes the global CFL bottleneck from fine elements.}
+  \atxnote{78}{54}{Forced 12pt Note~7: Because forced 12pt notes exceed the page height, any excess below the bottom margin is cleanly clipped at the container boundary rather than creating an extra page.}
+  \atxnote{84}{50}{Forced 12pt Note~8: Additional forced-size note demonstrating clean container-edge truncation.}
+  \atxnote{89}{48}{Forced 12pt Note~9: This note is cleanly truncated by the container boundary clip with a diagnostic warning in the log.}
+  \atxnote{94}{46}{Forced 12pt Note~10: Completely clipped below the bottom boundary without spawning extra pages.}
+\end{annotexpage}
+
+\end{document}

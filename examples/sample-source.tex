@@ -1,0 +1,196 @@
+% sample-source.tex -- Four-page sample vector PDF used to demonstrate `annotex`.
+% Pages 1--2: Academic article layout.
+% Pages 3--4: Asymmetric two-sided book layout (wide right margin on odd page 3,
+%             wide left margin on even page 4) for demonstrating `book=true`.
+% Part of the `annotex` package examples (LPPL 1.3c+).
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=2.4cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{tikz}
+\usepackage{microtype}
+\usepackage{lmodern}
+\usepackage{hyperref}
+
+\pagestyle{plain}
+
+\begin{document}
+
+%% ============================================================================
+%% PAGE 1: Academic Article (Abstract, Introduction, Equation, Diagram)
+%% ============================================================================
+\begin{center}
+  {\LARGE\bfseries Adaptive Mesh Refinement for Spectral Solvers\par}
+  \medskip
+  {\normalsize A.~Example Author$^{1}$ \quad and \quad B.~Collaborator$^{2}$\par}
+  \smallskip
+  {\small\itshape $^{1}$Department of Applied Mathematics \qquad $^{2}$Institute for Scientific Computing\par}
+\end{center}
+
+\bigskip
+\begin{quote}
+  \small\noindent\textbf{Abstract.}\quad
+  Modern numerical simulations require efficient spatial discretizations that
+  balance global accuracy against computational cost. In this study, we
+  introduce a hierarchical refinement workflow that automatically concentrates
+  basis functions near sharp gradients while preserving spectral convergence
+  across smooth regions of the domain.
+\end{quote}
+
+\section{Introduction}
+Partial differential equations arising in fluid dynamics and wave propagation
+frequently exhibit localized boundary layers, shock fronts, or steep internal
+interfaces. Uniform grids waste degrees of freedom in quiescent subregions,
+whereas classical adaptive finite elements sacrifice high-order smoothness.
+
+Our key insight is that a lightweight a~posteriori error indicator can be
+evaluated directly from the modal decay rate of Chebyshev coefficients. When
+the trailing spectral energy exceeds a prescribed tolerance $\varepsilon$, the
+element splits smoothly into two child subdomains without introducing hanging
+nodes in one dimension.
+
+\begin{equation}
+  \eta_K \;=\; \left( \frac{\sum_{n=N-2}^{N} |c_n|^2}{\sum_{n=0}^{N} |c_n|^2 + \delta} \right)^{1/2}
+  \;>\; \varepsilon_{\mathrm{ref}}.
+  \label{eq:indicator}
+\end{equation}
+
+In Equation~\eqref{eq:indicator}, $c_n$ denotes the $n$-th orthogonal modal
+coefficient on element $K$, and $\delta = 10^{-16}$ prevents division by zero
+in flat regions. Because the indicator relies solely on local coefficients, it
+incurs less than $2\%$ overhead per time step on distributed architectures.
+
+\begin{figure}[h]
+  \centering
+  \begin{tikzpicture}[scale=0.95, font=\sffamily\small]
+    \draw[fill=blue!6, draw=blue!50!black, rounded corners=3pt] (0,0) rectangle (11.6,2.8);
+    \draw[black!70, thick] (0.8,0.7) -- (10.8,0.7);
+    \foreach \x in {0.8, 2.8, 4.8, 5.8, 6.3, 6.55, 6.8, 7.3, 8.8, 10.8} {
+      \draw[blue!70!black, thick] (\x, 0.55) -- (\x, 0.85);
+    }
+    \draw[red!75!black, very thick, smooth]
+      plot[domain=0.8:10.8, samples=120] (\x, {0.85 + 1.55*exp(-3.2*(\x-6.55)^2)});
+    \node[anchor=west, red!75!black] at (7.3, 2.15) {Sharp feature $u(x,t)$};
+    \node[anchor=west, blue!70!black] at (1.0, 1.55) {Coarse elements};
+    \node[anchor=north, blue!70!black] at (6.55, 0.50) {Locally refined cluster};
+  \end{tikzpicture}
+  \caption{One-dimensional adaptive spectral mesh concentrating elements around a localized Gaussian pulse.}
+\end{figure}
+
+The remainder of this article is organized as follows. Section~2 reviews the
+stability guarantees of the refinement operator and summarizes empirical
+benchmarks across three canonical test problems.
+
+\newpage
+%% ============================================================================
+%% PAGE 2: Dense Text & Benchmarks (great for float-collision & styles demo)
+%% ============================================================================
+\section{Convergence Analysis and Benchmarks}
+
+To verify theoretical convergence rates, we evaluate the adaptive spectral
+solver on three benchmark problems: linear advection with a steep Gaussian
+profile, the viscous Burgers equation at low viscosity, and a two-dimensional
+acoustic scattering problem around an obstacle.
+
+\subsection{Stability Under Dynamic Coarsening}
+Whenever a sharp front propagates out of a refined region, adjacent child
+elements must be merged back into a single parent element to maintain optimal
+memory efficiency. Projection onto the coarser polynomial space is performed
+via $L^2$-orthogonal filtering, which strictly preserves conservation laws and
+prevents spurious high-frequency oscillations from re-entering the solution.
+
+\subsection{Empirical Runtime Comparison}
+Across all benchmark suites, adaptive refinement reduces the total number of
+unknowns by a factor of $4.6\times$ to $9.2\times$ relative to a uniform
+spectral grid achieving the same $L^\infty$ error threshold of $10^{-8}$.
+Furthermore, cache locality improves dramatically because each element's
+differentiation matrix fits entirely inside L1 processor cache.
+
+\medskip
+\begin{center}
+\begin{tabular}{lrrr}
+  \hline
+  \textbf{Benchmark Problem} & \textbf{Uniform DoFs} & \textbf{Adaptive DoFs} & \textbf{Speedup} \\
+  \hline
+  Gaussian Advection (1D)     & 4{,}096  & 512   & $6.4\times$ \\
+  Viscous Burgers ($\nu=10^{-3}$) & 8{,}192  & 1{,}024 & $7.1\times$ \\
+  Acoustic Scattering (2D)    & 65{,}536 & 9{,}600 & $5.3\times$ \\
+  \hline
+\end{tabular}
+\end{center}
+
+\medskip
+\subsection{Discussion and Future Directions}
+Several promising extensions merit further exploration. First, anisotropic
+tensor-product refinement in three spatial dimensions would enable direct
+simulation of boundary-layer transition over curved aerodynamic surfaces.
+Second, integrating asynchronous time stepping with local Courant numbers can
+remove the global time-step restriction imposed by the smallest refined
+elements. Finally, hardware-aware batching of small matrix-matrix products
+offers substantial acceleration on modern GPU accelerators.
+
+\newpage
+%% ============================================================================
+%% PAGE 3 (ODD / RECTO): Book Layout with Wide Outer RIGHT Margin
+%% ============================================================================
+\newgeometry{left=2.2cm, right=6.6cm, top=2.6cm, bottom=2.6cm}
+\section*{Chapter 4: Harmonic Analysis on Compact Groups}
+\markright{Chapter 4: Harmonic Analysis}
+
+\noindent\textbf{4.1\quad Invariant Integration and Haar Measure.}\quad
+Every locally compact Hausdorff topological group $G$ admits a non-zero left
+invariant Radon measure $\mu$, unique up to a positive scalar factor. When $G$
+is compact, left and right Haar measures coincide and may be normalized so that
+$\mu(G) = 1$, turning $(G,\mu)$ into a probability space.
+
+\medskip
+\noindent\textbf{Theorem 4.1 (Peter--Weyl).}\quad
+\emph{Let $G$ be a compact topological group. The matrix coefficients of all
+finite-dimensional irreducible unitary representations of $G$ span a dense
+subalgebra of $C(G)$ in the uniform norm, and form a complete orthogonal basis
+of $L^2(G, \mu)$.}
+
+\medskip
+This foundational theorem unifies classical Fourier series on the circle
+$\mathbb{T} = \mathbb{R}/2\pi\mathbb{Z}$ with spherical harmonics on
+$\mathrm{SO}(3)$ and representation theory of compact Lie groups. In practical
+computations, orthogonality of matrix elements yields explicit inversion
+formulas and fast convolution algorithms via group Fourier transforms.
+
+\medskip
+Notice how this odd-numbered (recto) book page intentionally reserves a wide
+outer margin on the \textbf{right side} of the page. Readers frequently keep
+reading notes, derivations, and cross-references directly in this built-in
+margin without expanding the page width.
+
+\newpage
+%% ============================================================================
+%% PAGE 4 (EVEN / VERSO): Book Layout with Wide Outer LEFT Margin (Mirrored!)
+%% ============================================================================
+\newgeometry{left=6.6cm, right=2.2cm, top=2.6cm, bottom=2.6cm}
+\noindent\textbf{4.2\quad Convolution and Characters.}\quad
+For integrable functions $f, g \in L^1(G)$, their group convolution is defined
+by the invariant integral
+\[
+  (f * g)(x) \;=\; \int_G f(y)\, g(y^{-1} x)\, d\mu(y).
+\]
+Under this product, $L^1(G)$ becomes a Banach algebra, commutative if and only
+if $G$ itself is abelian. For non-abelian compact groups, the center of
+$L^1(G)$ consists precisely of class functions---those invariant under
+conjugation---which are expanded cleanly in terms of irreducible characters
+$\chi_\pi(x) = \mathrm{Tr}\,\pi(x)$.
+
+\medskip
+\noindent\textbf{Corollary 4.2 (Character Orthogonality).}\quad
+\emph{If $\pi$ and $\sigma$ are inequivalent irreducible unitary
+representations of a compact group $G$, then
+$\int_G \chi_\pi(x)\,\overline{\chi_\sigma(x)}\,d\mu(x) = 0$; whereas
+$\int_G |\chi_\pi(x)|^2\,d\mu(x) = 1$.}
+
+\medskip
+On this even-numbered (verso) book page, the wide outer margin mirrors
+symmetrically to the \textbf{left side} of the page. With \texttt{book=true}
+and \texttt{sidebar=false}, \texttt{annotex} automatically reflects the
+annotation box horizontally across the page center so notes always land inside
+the outer book margin.
+
+\end{document}

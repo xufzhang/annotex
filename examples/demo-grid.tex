@@ -1,0 +1,37 @@
+% demo-grid.tex -- Demonstrates the semi-transparent coordinate positioning grid
+% (default settings on page 1; customized density, minor lines & opacity on page 2).
+\documentclass{article}
+\usepackage{annotex}
+
+% Default configuration: right 1/4 sidebar, semi-transparent positioning grid ON
+\annotexsetup{
+  sidebar       = true,
+  sidebar-side  = right,
+  sidebar-width = 0.25,
+  grid          = true,
+  opacity       = 0.35,
+}
+
+\begin{document}
+\annotexload[pages=1-2]{sample-source.pdf}
+
+% Page 1 uses global defaults automatically; customize page 2 locally
+\begin{annotexpage}[
+  opacity         = 0.42,
+  grid-color      = teal!75!black,
+  grid-step       = 10,
+  minor-grid      = true,
+  minor-step      = 5,
+  row-label-step  = 2,
+  col-label-step  = 4,
+  grid-edges      = all,
+  inline-step     = 20,
+]{2}
+  \atxmemo[placement=top]{%
+    \textbf{Custom Grid Page:} This page overrides the global grid locally with
+    \texttt{grid-edges=all}, \texttt{minor-grid=true}, \texttt{opacity=0.42},
+    and \texttt{col-label-step=4}.%
+  }
+\end{annotexpage}
+
+\end{document}

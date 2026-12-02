@@ -1,0 +1,3209 @@
+%%
+%% annotex.sty
+%% PDF annotation package with semi-transparent coordinate positioning grid,
+%% customizable sidebar or in-page annotation regions (with book-mode symmetry),
+%% vector-PDF sentence highlighting, auto-floating margin notes, and flexible
+%% numbering (including unnumbered lightbulb markers).
+%%
+%% Copyright (c) 2026 Xufeng Zhang <zhang.xufeng@foxmail.com>
+%%
+%% This work may be distributed and/or modified under the conditions of the
+%% LaTeX Project Public License (LPPL), either version 1.3c of this license
+%% or (at your option) any later version.
+%% The latest version of this license is in
+%%   https://www.latex-project.org/lppl.txt
+%% and version 1.3c or later is part of all distributions of LaTeX version
+%% 2008/05/04 or later.
+%%
+%% Current Maintainer: Xufeng Zhang <zhang.xufeng@foxmail.com>
+%%
+
+\NeedsTeXFormat{LaTeX2e}[2021/06/01]
+\RequirePackage{expl3}
+\RequirePackage{xparse}
+\RequirePackage{l3keys2e}
+
+\ProvidesExplPackage
+  {annotex}
+  {2026/12/02}
+  {1.0.0}
+  {PDF annotation with coordinate grid, auto-floating notes, and vector text highlighting}
+
+\RequirePackage{iftex}
+\RequirePackage{graphicx}
+\RequirePackage{xcolor}
+\RequirePackage{tikz}
+
+% Generate needed expl3 variants for broad TeX Live compatibility
+\cs_generate_variant:Nn \prop_put:Nnn        { Nxn, Nxx }
+\cs_generate_variant:Nn \prop_get:NnN        { NxN, NeN }
+\cs_generate_variant:Nn \prop_get:NnNTF      { NeNTF }
+\cs_generate_variant:Nn \prop_item:Nn        { Ne }
+\cs_generate_variant:Nn \str_if_eq:nnT       { enT }
+\cs_generate_variant:Nn \clist_map_inline:nn { xn }
+
+% Load Lua vector-PDF search engine when running under LuaTeX
+\ifluatex
+  \directlua{annotex = require("annotex")}
+\fi
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%% 1. Messages & Diagnostics
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\msg_new:nnn { annotex } { no-pdf-loaded }
+  { No~PDF~file~has~been~loaded.~Call~\string\annotexload{<file.pdf>}~first. }
+
+\msg_new:nnn { annotex } { pdf-not-found }
+  { Cannot~find~or~open~PDF~file~'#1'. }
+
+\msg_new:nnn { annotex } { page-out-of-range }
+  { Requested~PDF~page~#1~is~out~of~range~(loaded~PDF~has~#2~pages). }
+
+\msg_new:nnn { annotex } { quote-requires-luatex }
+  {
+    \string\atxquote~and~\string\atxhl~require~LuaLaTeX~for~native~vector-PDF~
+    text~search.~Skipping~text~highlight~for~"#1"~on~page~#2;~compile~with~
+    lualatex~to~enable~sentence~matching.
+  }
+
+\msg_new:nnn { annotex } { quote-not-found }
+  {
+    Could~not~locate~text~"#1"~on~page~#2~of~'#3'.~
+    Check~spelling,~or~enable~ignore-case=true,~or~verify~the~PDF~contains~
+    selectable~vector~text.
+  }
+
+\msg_new:nnn { annotex } { no-note-area }
+  {
+    sidebar=false~is~active~on~page~#1,~but~no~annotation~region~was~defined.~
+    Using~fallback~region~(5,~72,~95,~98).~Define~regions~with~
+    \string\annotexarea{r1}{c1}{r2}{c2}~or~note-area={r1,c1,r2,c2}.
+  }
+
+\msg_new:nnn { annotex } { notes-overflow }
+  {
+    Notes~on~page~#1~exceed~available~annotation~height~by~#2~pt~and~have~been~
+    clipped~at~the~container~boundary.~Enable~auto-fit=true~or~use~a~smaller~
+    note-font-size~to~fit~all~notes.
+  }
+
+\msg_new:nnn { annotex } { autofit-adjusted }
+  {
+    Auto-adjusted~note~font~size~on~page~#1~to~#2~pt~(scale~#3)~so~all~notes~
+    fit~within~the~designated~annotation~region.
+  }
+
+\msg_new:nnn { annotex } { outside-annotexpage }
+  { Command~#1~can~only~be~used~inside~the~annotexpage~environment. }
+
+\msg_new:nnn { annotex } { bad-area-spec }
+  {
+    Invalid~annotation~area~specification~'#1'.~
+    Expected~four~comma-separated~numbers:~{row1,col1,row2,col2}.
+  }
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%% 2. Global & Local Variables
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+% Loaded PDF state
+\tl_new:N   \g__annotex_pdf_file_tl
+\int_new:N  \g__annotex_pdf_total_pages_int
+\int_new:N  \g__annotex_last_emitted_page_int
+\bool_new:N \g__annotex_pdf_loaded_bool
+\tl_new:N   \g__annotex_load_pages_tl
+\tl_gset:Nn \g__annotex_load_pages_tl { all }
+\bool_new:N \g__annotex_auto_flush_bool
+\bool_gset_true:N \g__annotex_auto_flush_bool
+
+% Continuous note counter
+\int_new:N  \g__annotex_note_counter_int
+\int_gset:Nn \g__annotex_note_counter_int { 0 }
+\int_new:N  \g__annotex_global_start_int
+\int_gset:Nn \g__annotex_global_start_int { 1 }
+\bool_new:N \g__annotex_counter_initialized_bool
+
+% In-page environment state
+\bool_new:N \l__annotex_in_page_env_bool
+\int_new:N  \l__annotex_cur_page_int
+\bool_new:N \l__annotex_local_areas_touched_bool
+
+% Page geometry scratch dimensions
+\box_new:N  \l__annotex_pdf_box
+\box_new:N  \l__annotex_canvas_box
+\dim_new:N  \l__annotex_pdf_w_dim
+\dim_new:N  \l__annotex_pdf_h_dim
+\dim_new:N  \l__annotex_sidebar_w_dim
+\dim_new:N  \l__annotex_total_w_dim
+\dim_new:N  \l__annotex_total_h_dim
+\dim_new:N  \l__annotex_pdf_x_dim
+\dim_new:N  \l__annotex_sidebar_x_dim
+\tl_new:N   \l__annotex_eff_side_tl
+\bool_new:N \l__annotex_page_is_even_bool
+
+% Saved document page geometry (restored after shipping out PDF pages)
+\dim_new:N  \l__annotex_saved_pw_dim
+\dim_new:N  \l__annotex_saved_ph_dim
+
+% Global and local annotation area lists
+% Each entry is {r1}{c1}{r2}{c2}{pages_filter}{label}
+\seq_new:N  \g__annotex_global_areas_seq
+\seq_new:N  \l__annotex_areas_seq
+
+% Active containers resolved for current page
+% Each container b = 1..M has x0, y0_top, w, h, r1, c1, r2, c2, label
+\int_new:N  \l__annotex_cont_count_int
+\prop_new:N \l__annotex_cont_prop
+
+% Per-page collected items
+\int_new:N  \l__annotex_note_count_int
+\prop_new:N \l__annotex_note_prop
+\seq_new:N  \l__annotex_hl_seq       % standalone highlights (\atxhl) and quote highlights
+\seq_new:N  \l__annotex_rect_seq     % manual callout rectangles (\atxrect)
+
+% Lua search return registers
+\tl_new:N   \g__annotex_lua_found_tl
+\tl_new:N   \g__annotex_lua_rects_tl
+\tl_new:N   \g__annotex_lua_anchoru_tl
+\tl_new:N   \g__annotex_lua_anchorv_tl
+\tl_new:N   \g__annotex_lua_notev_tl
+\int_new:N  \g__annotex_lua_npages_int
+
+% Layout solver structures
+\int_new:N  \l__annotex_chain_count_int
+\prop_new:N \l__annotex_chain_prop
+\seq_new:N  \l__annotex_overflow_chains_seq
+
+% Scratch variables
+\tl_new:N   \l__annotex_tmpa_tl
+\tl_new:N   \l__annotex_tmpb_tl
+\tl_new:N   \l__annotex_tmpc_tl
+\int_new:N  \l__annotex_tmpa_int
+\int_new:N  \l__annotex_tmpb_int
+\int_new:N  \l__annotex_tmpc_int
+\dim_new:N  \l__annotex_tmpa_dim
+\dim_new:N  \l__annotex_tmpb_dim
+\fp_new:N   \l__annotex_tmpa_fp
+\fp_new:N   \l__annotex_tmpb_fp
+\fp_new:N   \l__annotex_tmpc_fp
+\bool_new:N \l__annotex_tmpa_bool
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%% 3. Configuration Options (l3keys)
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+% Layout & Sidebar options
+\bool_new:N \l__annotex_sidebar_bool
+\tl_new:N   \l__annotex_sidebar_side_tl
+\tl_new:N   \l__annotex_sidebar_width_tl
+\tl_new:N   \l__annotex_sidebar_bg_tl
+\bool_new:N \l__annotex_sidebar_rule_bool
+\tl_new:N   \l__annotex_sidebar_rule_color_tl
+\dim_new:N  \l__annotex_sidebar_rule_width_dim
+\dim_new:N  \l__annotex_sidebar_pad_x_dim
+\dim_new:N  \l__annotex_sidebar_pad_top_dim
+\dim_new:N  \l__annotex_sidebar_pad_bottom_dim
+
+% Book symmetry & In-page boxes
+\bool_new:N \l__annotex_book_bool
+\int_new:N  \l__annotex_parity_offset_int
+\tl_new:N   \l__annotex_box_frame_tl
+\tl_new:N   \l__annotex_box_color_tl
+\tl_new:N   \l__annotex_box_opacity_tl
+\tl_new:N   \l__annotex_box_fill_tl
+\dim_new:N  \l__annotex_box_line_width_dim
+\tl_new:N   \l__annotex_box_style_tl
+\dim_new:N  \l__annotex_box_pad_dim
+\bool_new:N \l__annotex_box_label_bool
+
+% Global Opacity & Coordinate Grid Overlay
+\fp_new:N   \l__annotex_opacity_fp
+\bool_new:N \l__annotex_grid_bool
+\int_new:N  \l__annotex_rows_int
+\int_new:N  \l__annotex_cols_int
+\fp_new:N   \l__annotex_row_line_step_fp
+\fp_new:N   \l__annotex_col_line_step_fp
+\bool_new:N \l__annotex_minor_grid_bool
+\fp_new:N   \l__annotex_minor_row_step_fp
+\fp_new:N   \l__annotex_minor_col_step_fp
+\fp_new:N   \l__annotex_row_tick_step_fp
+\fp_new:N   \l__annotex_col_tick_step_fp
+\fp_new:N   \l__annotex_row_label_step_fp
+\fp_new:N   \l__annotex_col_label_step_fp
+\tl_new:N   \l__annotex_grid_edges_tl
+\bool_new:N \l__annotex_inline_labels_bool
+\fp_new:N   \l__annotex_inline_row_step_fp
+\fp_new:N   \l__annotex_inline_col_step_fp
+\tl_new:N   \l__annotex_inline_row_prefix_tl
+\tl_new:N   \l__annotex_inline_col_prefix_tl
+\fp_new:N   \l__annotex_loopa_fp
+\fp_new:N   \l__annotex_loopb_fp
+\tl_new:N   \l__annotex_grid_color_tl
+\tl_new:N   \l__annotex_grid_opacity_tl
+\dim_new:N  \l__annotex_grid_line_width_dim
+\tl_new:N   \l__annotex_grid_font_tl
+
+% Numbering options
+\tl_new:N   \l__annotex_numbering_tl
+\int_new:N  \l__annotex_page_start_int
+\bool_new:N \l__annotex_explicit_start_bool
+\int_new:N  \l__annotex_explicit_start_int
+\tl_new:N   \l__annotex_number_format_tl
+\tl_new:N   \l__annotex_number_prefix_tl
+\tl_new:N   \l__annotex_number_suffix_tl
+\bool_new:N \l__annotex_local_numbering_bool
+
+% Marker styling options
+\tl_new:N   \l__annotex_marker_shape_tl
+\tl_new:N   \l__annotex_marker_color_tl
+\tl_new:N   \l__annotex_marker_highlight_tl
+\fp_new:N   \l__annotex_marker_opacity_fp
+\fp_new:N   \l__annotex_marker_text_opacity_fp
+\bool_new:N \l__annotex_marker_blend_bool
+\tl_new:N   \l__annotex_marker_border_tl
+\dim_new:N  \l__annotex_marker_border_width_dim
+\bool_new:N \l__annotex_marker_bold_bool
+\bool_new:N \l__annotex_marker_underline_bool
+\tl_new:N   \l__annotex_marker_font_tl
+\dim_new:N  \l__annotex_marker_size_dim
+\fp_new:N   \l__annotex_marker_scale_fp
+\tl_new:N   \l__annotex_marker_style_tl
+\tl_new:N   \l__annotex_marker_cmd_tl
+
+% Lightbulb styling options
+\tl_new:N   \l__annotex_bulb_highlight_tl
+\tl_new:N   \l__annotex_bulb_color_tl
+\tl_new:N   \l__annotex_bulb_border_tl
+\fp_new:N   \l__annotex_bulb_opacity_fp
+\fp_new:N   \l__annotex_bulb_scale_fp
+\bool_new:N \l__annotex_bulb_rays_bool
+\tl_new:N   \l__annotex_bulb_cmd_tl
+
+% Text highlight options
+\tl_new:N   \l__annotex_hl_color_tl
+\fp_new:N   \l__annotex_hl_opacity_fp
+\bool_new:N \l__annotex_hl_blend_bool
+\tl_new:N   \l__annotex_hl_style_tl
+\dim_new:N  \l__annotex_hl_radius_dim
+\dim_new:N  \l__annotex_hl_pad_x_dim
+\dim_new:N  \l__annotex_hl_pad_y_dim
+\tl_new:N   \l__annotex_marker_pos_tl
+\dim_new:N  \l__annotex_marker_offset_x_dim
+\dim_new:N  \l__annotex_marker_offset_y_dim
+\tl_new:N   \l__annotex_quote_align_tl
+\bool_new:N \l__annotex_ignore_case_bool
+\tl_new:N   \l__annotex_occurrence_tl
+
+% Note body & floating layout options
+\tl_new:N   \l__annotex_note_font_tl
+\dim_new:N  \l__annotex_note_font_size_dim
+\dim_new:N  \l__annotex_min_font_size_dim
+\fp_new:N   \l__annotex_note_line_spread_fp
+\bool_new:N \l__annotex_autofit_bool
+\fp_new:N   \l__annotex_page_font_scale_fp
+\tl_new:N   \l__annotex_note_color_tl
+\dim_new:N  \l__annotex_note_sep_dim
+\tl_new:N   \l__annotex_note_style_tl
+\tl_new:N   \l__annotex_note_accent_tl
+\tl_new:N   \l__annotex_note_bg_tl
+\tl_new:N   \l__annotex_note_align_tl
+\tl_new:N   \l__annotex_note_badge_tl
+\tl_new:N   \l__annotex_float_mode_tl
+\tl_new:N   \l__annotex_note_order_tl
+\tl_new:N   \l__annotex_overflow_tl
+\tl_new:N   \l__annotex_cont_header_tl
+
+% Connector options
+\bool_new:N \l__annotex_connector_bool
+\tl_new:N   \l__annotex_connector_color_tl
+\fp_new:N   \l__annotex_connector_opacity_fp
+\dim_new:N  \l__annotex_connector_width_dim
+\tl_new:N   \l__annotex_connector_style_tl
+
+% Per-note temporary option variables
+\tl_new:N   \l__annotex_n_label_tl
+\tl_new:N   \l__annotex_n_numbered_tl
+\tl_new:N   \l__annotex_n_placement_tl
+\tl_new:N   \l__annotex_n_row_tl
+\int_new:N  \l__annotex_n_area_int
+
+% Reset all layout/visual defaults (preserving numbering when inherit=false!)
+\cs_new_protected:Npn \__annotex_reset_visual_defaults:
+  {
+    \bool_set_true:N \l__annotex_sidebar_bool
+    \tl_set:Nn \l__annotex_sidebar_side_tl { right }
+    \tl_set:Nn \l__annotex_sidebar_width_tl { 0.25 }
+    \tl_set:Nn \l__annotex_sidebar_bg_tl { none }
+    \bool_set_true:N \l__annotex_sidebar_rule_bool
+    \tl_set:Nn \l__annotex_sidebar_rule_color_tl { black!25 }
+    \dim_set:Nn \l__annotex_sidebar_rule_width_dim { 0.5pt }
+    \dim_set:Nn \l__annotex_sidebar_pad_x_dim { 8pt }
+    \dim_set:Nn \l__annotex_sidebar_pad_top_dim { 12pt }
+    \dim_set:Nn \l__annotex_sidebar_pad_bottom_dim { 12pt }
+
+    \bool_set_false:N \l__annotex_book_bool
+    \int_set:Nn \l__annotex_parity_offset_int { 0 }
+    \tl_set:Nn \l__annotex_box_frame_tl { auto }
+    \tl_set:Nn \l__annotex_box_color_tl { orange!75!black }
+    \tl_clear:N \l__annotex_box_opacity_tl
+    \tl_set:Nn \l__annotex_box_fill_tl { orange!15 }
+    \dim_set:Nn \l__annotex_box_line_width_dim { 0.8pt }
+    \tl_set:Nn \l__annotex_box_style_tl { dashed }
+    \dim_set:Nn \l__annotex_box_pad_dim { 4pt }
+    \bool_set_true:N \l__annotex_box_label_bool
+
+    \fp_set:Nn \l__annotex_opacity_fp { 0.35 }
+    \bool_set_true:N \l__annotex_grid_bool
+    \int_set:Nn \l__annotex_rows_int { 100 }
+    \int_set:Nn \l__annotex_cols_int { 100 }
+    \fp_set:Nn \l__annotex_row_line_step_fp { 10 }
+    \fp_set:Nn \l__annotex_col_line_step_fp { 10 }
+    \bool_set_false:N \l__annotex_minor_grid_bool
+    \fp_set:Nn \l__annotex_minor_row_step_fp { 5 }
+    \fp_set:Nn \l__annotex_minor_col_step_fp { 5 }
+    \fp_set:Nn \l__annotex_row_tick_step_fp { 1 }
+    \fp_set:Nn \l__annotex_col_tick_step_fp { 1 }
+    \fp_set:Nn \l__annotex_row_label_step_fp { 2 }
+    \fp_set:Nn \l__annotex_col_label_step_fp { 5 }
+    \tl_set:Nn \l__annotex_grid_edges_tl { tl }
+    \bool_set_true:N \l__annotex_inline_labels_bool
+    \fp_set:Nn \l__annotex_inline_row_step_fp { 20 }
+    \fp_set:Nn \l__annotex_inline_col_step_fp { 20 }
+    \tl_set:Nn \l__annotex_inline_row_prefix_tl { R }
+    \tl_set:Nn \l__annotex_inline_col_prefix_tl { C }
+    \tl_set:Nn \l__annotex_grid_color_tl { blue!55!cyan!80!black }
+    \tl_clear:N \l__annotex_grid_opacity_tl
+    \dim_set:Nn \l__annotex_grid_line_width_dim { 0.35pt }
+    \tl_set:Nn \l__annotex_grid_font_tl { \sffamily\fontsize{4.5pt}{5pt}\selectfont }
+
+    \tl_set:Nn \l__annotex_marker_shape_tl { circle }
+    \tl_set:Nn \l__annotex_marker_color_tl { black }
+    \tl_set:Nn \l__annotex_marker_highlight_tl { yellow!90!orange!80 }
+    \fp_set:Nn \l__annotex_marker_opacity_fp { 0.48 }
+    \fp_set:Nn \l__annotex_marker_text_opacity_fp { 0.68 }
+    \bool_set_true:N \l__annotex_marker_blend_bool
+    \tl_set:Nn \l__annotex_marker_border_tl { black!70 }
+    \dim_set:Nn \l__annotex_marker_border_width_dim { 0.45pt }
+    \bool_set_false:N \l__annotex_marker_bold_bool
+    \bool_set_false:N \l__annotex_marker_underline_bool
+    \tl_set:Nn \l__annotex_marker_font_tl { \sffamily\scriptsize }
+    \dim_set:Nn \l__annotex_marker_size_dim { 9.5pt }
+    \fp_set:Nn \l__annotex_marker_scale_fp { 1.0 }
+    \tl_clear:N \l__annotex_marker_style_tl
+    \tl_clear:N \l__annotex_marker_cmd_tl
+
+    \tl_set:Nn \l__annotex_bulb_highlight_tl { orange!85!yellow }
+    \tl_set:Nn \l__annotex_bulb_color_tl { yellow!95!orange!75 }
+    \tl_set:Nn \l__annotex_bulb_border_tl { black!75 }
+    \fp_set:Nn \l__annotex_bulb_opacity_fp { 0.72 }
+    \fp_set:Nn \l__annotex_bulb_scale_fp { 1.0 }
+    \bool_set_true:N \l__annotex_bulb_rays_bool
+    \tl_clear:N \l__annotex_bulb_cmd_tl
+
+    \tl_set:Nn \l__annotex_hl_color_tl { yellow!95!orange!85 }
+    \fp_set:Nn \l__annotex_hl_opacity_fp { 0.45 }
+    \bool_set_true:N \l__annotex_hl_blend_bool
+    \tl_set:Nn \l__annotex_hl_style_tl { box }
+    \dim_set:Nn \l__annotex_hl_radius_dim { 1.2pt }
+    \dim_set:Nn \l__annotex_hl_pad_x_dim { 0.8pt }
+    \dim_set:Nn \l__annotex_hl_pad_y_dim { 0.8pt }
+    \tl_set:Nn \l__annotex_marker_pos_tl { end }
+    \dim_set:Nn \l__annotex_marker_offset_x_dim { 3.5pt }
+    \dim_set:Nn \l__annotex_marker_offset_y_dim { 3.5pt }
+    \tl_set:Nn \l__annotex_quote_align_tl { first }
+    \bool_set_false:N \l__annotex_ignore_case_bool
+    \tl_set:Nn \l__annotex_occurrence_tl { 1 }
+
+    \tl_set:Nn \l__annotex_note_font_tl { \normalfont }
+    \dim_set:Nn \l__annotex_note_font_size_dim { 8pt }
+    \dim_set:Nn \l__annotex_min_font_size_dim { 4.2pt }
+    \fp_set:Nn \l__annotex_note_line_spread_fp { 1.22 }
+    \bool_set_true:N \l__annotex_autofit_bool
+    \fp_set:Nn \l__annotex_page_font_scale_fp { 1.0 }
+    \tl_set:Nn \l__annotex_note_color_tl { black }
+    \dim_set:Nn \l__annotex_note_sep_dim { 6pt }
+    \tl_set:Nn \l__annotex_note_style_tl { plain }
+    \tl_set:Nn \l__annotex_note_accent_tl { orange!75!black }
+    \tl_set:Nn \l__annotex_note_bg_tl { yellow!10 }
+    \tl_set:Nn \l__annotex_note_align_tl { ragged }
+    \tl_set:Nn \l__annotex_note_badge_tl { auto }
+    \tl_set:Nn \l__annotex_float_mode_tl { cascade }
+    \tl_set:Nn \l__annotex_note_order_tl { position }
+    \tl_set:Nn \l__annotex_overflow_tl { autofit }
+    \tl_set:Nn \l__annotex_cont_header_tl { Notes~continued~from~page~ }
+
+    \bool_set_false:N \l__annotex_connector_bool
+    \tl_set:Nn \l__annotex_connector_color_tl { black!45 }
+    \fp_set:Nn \l__annotex_connector_opacity_fp { 0.55 }
+    \dim_set:Nn \l__annotex_connector_width_dim { 0.45pt }
+    \tl_set:Nn \l__annotex_connector_style_tl { densely~dotted }
+  }
+
+\__annotex_reset_visual_defaults:
+\tl_set:Nn  \l__annotex_numbering_tl { continuous }
+\int_set:Nn \l__annotex_page_start_int { 1 }
+\tl_set:Nn  \l__annotex_number_format_tl { arabic }
+\tl_clear:N \l__annotex_number_prefix_tl
+\tl_clear:N \l__annotex_number_suffix_tl
+\bool_set_false:N \l__annotex_local_numbering_bool
+
+% Helper to parse {r1,c1,r2,c2} and append/replace in area list
+\cs_new_protected:Npn \__annotex_parse_and_add_area:nnnn #1 #2 #3 #4
+  {
+    % #1 = csv {r1,c1,r2,c2}, #2 = replace_bool (true/false), #3 = pages_filter, #4 = label
+    \clist_set:Nn \l_tmpa_clist { #1 }
+    \int_compare:nNnTF { \clist_count:N \l_tmpa_clist } = { 4 }
+      {
+        \__annotex_store_area:nnnnnnn
+          { \clist_item:Nn \l_tmpa_clist { 1 } }
+          { \clist_item:Nn \l_tmpa_clist { 2 } }
+          { \clist_item:Nn \l_tmpa_clist { 3 } }
+          { \clist_item:Nn \l_tmpa_clist { 4 } }
+          { #2 } { #3 } { #4 }
+      }
+      {
+        \msg_warning:nnn { annotex } { bad-area-spec } { #1 }
+      }
+  }
+
+\cs_new_protected:Npn \__annotex_store_area:nnnnnnn #1 #2 #3 #4 #5 #6 #7
+  {
+    % #1=r1 #2=c1 #3=r2 #4=c2 #5=replace(true/false) #6=pages(all/odd/even) #7=label
+    \bool_if:NTF \l__annotex_in_page_env_bool
+      {
+        \bool_if:NF \l__annotex_local_areas_touched_bool
+          {
+            \seq_clear:N \l__annotex_areas_seq
+            \bool_set_true:N \l__annotex_local_areas_touched_bool
+          }
+        \str_if_eq:nnT { #5 } { true } { \seq_clear:N \l__annotex_areas_seq }
+        \seq_put_right:Nx \l__annotex_areas_seq
+          {
+            { \fp_eval:n { #1 } }
+            { \fp_eval:n { #2 } }
+            { \fp_eval:n { #3 } }
+            { \fp_eval:n { #4 } }
+            { #6 }
+            { \exp_not:n { #7 } }
+          }
+      }
+      {
+        \str_if_eq:nnT { #5 } { true } { \seq_gclear:N \g__annotex_global_areas_seq }
+        \seq_gput_right:Nx \g__annotex_global_areas_seq
+          {
+            { \fp_eval:n { #1 } }
+            { \fp_eval:n { #2 } }
+            { \fp_eval:n { #3 } }
+            { \fp_eval:n { #4 } }
+            { #6 }
+            { \exp_not:n { #7 } }
+          }
+      }
+  }
+
+% Main keys definition
+\keys_define:nn { annotex }
+  {
+    % --- Sidebar & layout ---
+    sidebar              .bool_set:N = \l__annotex_sidebar_bool,
+    sidebar              .default:n  = true,
+    sidebar-side         .choices:nn = { right, left, outer, inner }
+      { \tl_set:Nn \l__annotex_sidebar_side_tl { #1 } },
+    side                 .meta:n     = { sidebar-side = #1 },
+    sidebar-width        .tl_set:N   = \l__annotex_sidebar_width_tl,
+    sidebar-ratio        .tl_set:N   = \l__annotex_sidebar_width_tl,
+    sidebar-bg           .tl_set:N   = \l__annotex_sidebar_bg_tl,
+    sidebar-rule         .bool_set:N = \l__annotex_sidebar_rule_bool,
+    sidebar-rule-color   .tl_set:N   = \l__annotex_sidebar_rule_color_tl,
+    sidebar-rule-width   .dim_set:N  = \l__annotex_sidebar_rule_width_dim,
+    sidebar-pad-x        .dim_set:N  = \l__annotex_sidebar_pad_x_dim,
+    sidebar-pad-top      .dim_set:N  = \l__annotex_sidebar_pad_top_dim,
+    sidebar-pad-bottom   .dim_set:N  = \l__annotex_sidebar_pad_bottom_dim,
+
+    % --- Book symmetry & in-page areas ---
+    book                 .bool_set:N = \l__annotex_book_bool,
+    book                 .default:n  = true,
+    mirror-even          .meta:n     = { book = #1 },
+    twoside              .meta:n     = { book = #1 },
+    page-parity-offset   .int_set:N  = \l__annotex_parity_offset_int,
+    note-area            .code:n     =
+      { \__annotex_parse_and_add_area:nnnn { #1 } { true } { all } { } },
+    add-note-area        .code:n     =
+      { \__annotex_parse_and_add_area:nnnn { #1 } { false } { all } { } },
+    odd-note-area        .code:n     =
+      { \__annotex_parse_and_add_area:nnnn { #1 } { false } { odd } { } },
+    even-note-area       .code:n     =
+      { \__annotex_parse_and_add_area:nnnn { #1 } { false } { even } { } },
+    box-frame            .choices:nn = { auto, true, false }
+      { \tl_set:Nn \l__annotex_box_frame_tl { #1 } },
+    box-frame            .default:n  = true,
+    box-color            .tl_set:N   = \l__annotex_box_color_tl,
+    box-opacity          .tl_set:N   = \l__annotex_box_opacity_tl,
+    box-fill             .tl_set:N   = \l__annotex_box_fill_tl,
+    box-line-width       .dim_set:N  = \l__annotex_box_line_width_dim,
+    box-style            .tl_set:N   = \l__annotex_box_style_tl,
+    box-pad              .dim_set:N  = \l__annotex_box_pad_dim,
+    box-label            .bool_set:N = \l__annotex_box_label_bool,
+
+    % --- Global opacity & positioning grid ---
+    opacity              .fp_set:N   = \l__annotex_opacity_fp,
+    grid                 .bool_set:N = \l__annotex_grid_bool,
+    grid                 .default:n  = true,
+    rows                 .int_set:N  = \l__annotex_rows_int,
+    cols                 .int_set:N  = \l__annotex_cols_int,
+    row-line-step        .fp_set:N   = \l__annotex_row_line_step_fp,
+    col-line-step        .fp_set:N   = \l__annotex_col_line_step_fp,
+    grid-step            .meta:n     = { row-line-step = #1, col-line-step = #1 },
+    minor-grid           .bool_set:N = \l__annotex_minor_grid_bool,
+    minor-grid           .default:n  = true,
+    minor-row-step       .fp_set:N   = \l__annotex_minor_row_step_fp,
+    minor-col-step       .fp_set:N   = \l__annotex_minor_col_step_fp,
+    minor-step           .meta:n     = { minor-row-step = #1, minor-col-step = #1 },
+    row-tick-step        .fp_set:N   = \l__annotex_row_tick_step_fp,
+    col-tick-step        .fp_set:N   = \l__annotex_col_tick_step_fp,
+    tick-step            .meta:n     = { row-tick-step = #1, col-tick-step = #1 },
+    row-label-step       .fp_set:N   = \l__annotex_row_label_step_fp,
+    col-label-step       .fp_set:N   = \l__annotex_col_label_step_fp,
+    label-step           .meta:n     = { row-label-step = #1, col-label-step = #1 },
+    grid-edges           .choices:nn = { tl, all, tr, bl, br }
+      { \tl_set:Nn \l__annotex_grid_edges_tl { #1 } },
+    inline-labels        .bool_set:N = \l__annotex_inline_labels_bool,
+    inline-row-step      .fp_set:N   = \l__annotex_inline_row_step_fp,
+    inline-col-step      .fp_set:N   = \l__annotex_inline_col_step_fp,
+    inline-step          .meta:n     = { inline-row-step = #1, inline-col-step = #1 },
+    inline-row-prefix    .tl_set:N   = \l__annotex_inline_row_prefix_tl,
+    inline-col-prefix    .tl_set:N   = \l__annotex_inline_col_prefix_tl,
+    grid-color           .tl_set:N   = \l__annotex_grid_color_tl,
+    grid-opacity         .tl_set:N   = \l__annotex_grid_opacity_tl,
+    grid-line-width      .dim_set:N  = \l__annotex_grid_line_width_dim,
+    grid-font            .tl_set:N   = \l__annotex_grid_font_tl,
+
+    % --- Numbering ---
+    numbering            .choices:nn = { continuous, per-page, page, none, off }
+      {
+        \str_case:nnF { #1 }
+          {
+            { page } { \tl_set:Nn \l__annotex_numbering_tl { per-page } }
+            { off  } { \tl_set:Nn \l__annotex_numbering_tl { none } }
+          }
+          { \tl_set:Nn \l__annotex_numbering_tl { #1 } }
+      },
+    start-number         .code:n     =
+      {
+        \bool_if:NTF \l__annotex_in_page_env_bool
+          {
+            \bool_set_true:N \l__annotex_explicit_start_bool
+            \int_set:Nn \l__annotex_explicit_start_int { #1 }
+          }
+          {
+            \int_gset:Nn \g__annotex_global_start_int { #1 }
+            \int_set:Nn \l__annotex_page_start_int { #1 }
+            \bool_gset_false:N \g__annotex_counter_initialized_bool
+          }
+      },
+    page-start-number    .int_set:N  = \l__annotex_page_start_int,
+    number-format        .choices:nn = { arabic, alph, Alph, roman, Roman }
+      { \tl_set:Nn \l__annotex_number_format_tl { #1 } },
+    number-prefix        .tl_set:N   = \l__annotex_number_prefix_tl,
+    number-suffix        .tl_set:N   = \l__annotex_number_suffix_tl,
+    local-numbering      .bool_set:N = \l__annotex_local_numbering_bool,
+
+    % --- Marker styling ---
+    marker-shape         .choices:nn = { circle, square, rounded, plain, diamond }
+      { \tl_set:Nn \l__annotex_marker_shape_tl { #1 } },
+    marker-color         .tl_set:N   = \l__annotex_marker_color_tl,
+    marker-highlight     .tl_set:N   = \l__annotex_marker_highlight_tl,
+    marker-fill          .tl_set:N   = \l__annotex_marker_highlight_tl,
+    marker-opacity       .fp_set:N   = \l__annotex_marker_opacity_fp,
+    marker-text-opacity  .fp_set:N   = \l__annotex_marker_text_opacity_fp,
+    marker-blend         .bool_set:N = \l__annotex_marker_blend_bool,
+    marker-border        .tl_set:N   = \l__annotex_marker_border_tl,
+    marker-border-width  .dim_set:N  = \l__annotex_marker_border_width_dim,
+    marker-bold          .bool_set:N = \l__annotex_marker_bold_bool,
+    marker-bold          .default:n  = true,
+    marker-underline     .bool_set:N = \l__annotex_marker_underline_bool,
+    marker-underline     .default:n  = true,
+    marker-font          .tl_set:N   = \l__annotex_marker_font_tl,
+    marker-size          .dim_set:N  = \l__annotex_marker_size_dim,
+    marker-scale         .fp_set:N   = \l__annotex_marker_scale_fp,
+    marker-style         .tl_set:N   = \l__annotex_marker_style_tl,
+    marker-cmd           .tl_set:N   = \l__annotex_marker_cmd_tl,
+
+    % --- Lightbulb styling ---
+    bulb-highlight       .tl_set:N   = \l__annotex_bulb_highlight_tl,
+    bulb-color           .tl_set:N   = \l__annotex_bulb_color_tl,
+    bulb-border          .tl_set:N   = \l__annotex_bulb_border_tl,
+    bulb-opacity         .fp_set:N   = \l__annotex_bulb_opacity_fp,
+    bulb-scale           .fp_set:N   = \l__annotex_bulb_scale_fp,
+    bulb-rays            .bool_set:N = \l__annotex_bulb_rays_bool,
+    bulb-cmd             .tl_set:N   = \l__annotex_bulb_cmd_tl,
+
+    % --- Highlighting & quote search ---
+    highlight-color      .tl_set:N   = \l__annotex_hl_color_tl,
+    highlight-opacity    .fp_set:N   = \l__annotex_hl_opacity_fp,
+    highlight-blend      .bool_set:N = \l__annotex_hl_blend_bool,
+    highlight-style      .choices:nn = { box, underline, strike }
+      { \tl_set:Nn \l__annotex_hl_style_tl { #1 } },
+    highlight-radius     .dim_set:N  = \l__annotex_hl_radius_dim,
+    highlight-pad-x      .dim_set:N  = \l__annotex_hl_pad_x_dim,
+    highlight-pad-y      .dim_set:N  = \l__annotex_hl_pad_y_dim,
+    marker-pos           .choices:nn = { end, start, top-end, top-start, right, left }
+      { \tl_set:Nn \l__annotex_marker_pos_tl { #1 } },
+    marker-offset-x      .dim_set:N  = \l__annotex_marker_offset_x_dim,
+    marker-offset-y      .dim_set:N  = \l__annotex_marker_offset_y_dim,
+    quote-align          .choices:nn = { first, center, last }
+      { \tl_set:Nn \l__annotex_quote_align_tl { #1 } },
+    ignore-case          .bool_set:N = \l__annotex_ignore_case_bool,
+    ignore-case          .default:n  = true,
+    occurrence           .tl_set:N   = \l__annotex_occurrence_tl,
+
+    % --- Note body, font size, auto-fit, floating & overflow ---
+    note-font            .tl_set:N   = \l__annotex_note_font_tl,
+    note-font-size       .dim_set:N  = \l__annotex_note_font_size_dim,
+    note-size            .dim_set:N  = \l__annotex_note_font_size_dim,
+    min-note-font-size   .dim_set:N  = \l__annotex_min_font_size_dim,
+    note-line-spread     .fp_set:N   = \l__annotex_note_line_spread_fp,
+    auto-fit             .bool_set:N = \l__annotex_autofit_bool,
+    auto-fit             .default:n  = true,
+    note-color           .tl_set:N   = \l__annotex_note_color_tl,
+    note-sep             .dim_set:N  = \l__annotex_note_sep_dim,
+    note-style           .choices:nn = { plain, leftbar, card }
+      { \tl_set:Nn \l__annotex_note_style_tl { #1 } },
+    note-accent-color    .tl_set:N   = \l__annotex_note_accent_tl,
+    note-bg              .tl_set:N   = \l__annotex_note_bg_tl,
+    note-align           .choices:nn = { ragged, justify }
+      { \tl_set:Nn \l__annotex_note_align_tl { #1 } },
+    note-badge           .choices:nn = { auto, same, bulb, bullet, none }
+      { \tl_set:Nn \l__annotex_note_badge_tl { #1 } },
+    float-mode           .choices:nn = { cascade, balanced }
+      { \tl_set:Nn \l__annotex_float_mode_tl { #1 } },
+    note-order           .choices:nn = { position, source }
+      { \tl_set:Nn \l__annotex_note_order_tl { #1 } },
+    overflow             .choices:nn = { autofit, clip, compact }
+      {
+        \str_case:nnF { #1 }
+          {
+            { autofit } { \tl_set:Nn \l__annotex_overflow_tl { autofit } \bool_set_true:N \l__annotex_autofit_bool }
+            { clip    } { \tl_set:Nn \l__annotex_overflow_tl { clip }    \bool_set_false:N \l__annotex_autofit_bool }
+          }
+          { \tl_set:Nn \l__annotex_overflow_tl { clip } \bool_set_false:N \l__annotex_autofit_bool }
+      },
+    continuation-header  .tl_set:N   = \l__annotex_cont_header_tl,
+
+    % --- Connectors ---
+    connector            .bool_set:N = \l__annotex_connector_bool,
+    connector            .default:n  = true,
+    connector-color      .tl_set:N   = \l__annotex_connector_color_tl,
+    connector-opacity    .fp_set:N   = \l__annotex_connector_opacity_fp,
+    connector-width      .dim_set:N  = \l__annotex_connector_width_dim,
+    connector-style      .tl_set:N   = \l__annotex_connector_style_tl,
+
+    % --- Loading & page-level inheritance ---
+    pages                .tl_gset:N  = \g__annotex_load_pages_tl,
+    auto-flush           .bool_gset:N = \g__annotex_auto_flush_bool,
+    inherit              .code:n     =
+      {
+        \str_if_eq:nnT { #1 } { false }
+          {
+            \__annotex_reset_visual_defaults:
+            \seq_clear:N \l__annotex_areas_seq
+            \bool_set_true:N \l__annotex_local_areas_touched_bool
+          }
+      },
+    reset-layout         .meta:n     = { inherit = false },
+  }
+
+% Additional per-note keys (inherits all visual/marker/highlight keys from `annotex`)
+\keys_define:nn { annotex / note }
+  {
+    label                .tl_set:N   = \l__annotex_n_label_tl,
+    numbered             .tl_set:N   = \l__annotex_n_numbered_tl,
+    placement            .choices:nn = { follow, top, bottom }
+      { \tl_set:Nn \l__annotex_n_placement_tl { #1 } },
+    position             .meta:n     = { placement = #1 },
+    row                  .tl_set:N   = \l__annotex_n_row_tl,
+    area                 .int_set:N  = \l__annotex_n_area_int,
+    unknown              .code:n     =
+      {
+        \keys_set:nx { annotex }
+          { \l_keys_key_str = { \exp_not:n { #1 } } }
+      },
+  }
+
+% Keys for \annotexarea
+\tl_new:N   \l__annotex_area_pages_tl
+\tl_new:N   \l__annotex_area_label_tl
+\bool_new:N \l__annotex_area_replace_bool
+\keys_define:nn { annotex / area }
+  {
+    pages   .choices:nn = { all, odd, even }
+      { \tl_set:Nn \l__annotex_area_pages_tl { #1 } },
+    label   .tl_set:N   = \l__annotex_area_label_tl,
+    replace .bool_set:N = \l__annotex_area_replace_bool,
+    replace .default:n  = true,
+  }
+
+\ProcessKeysOptions { annotex }
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%% 4. Engine-Independent Helpers (Page Size, Page Count, Lua Callbacks)
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+% Catcode-safe Lua -> TeX callbacks (pure alphabetic names)
+\cs_new_protected:Npn \annotexLuaSetNumPages #1
+  { \int_gset:Nn \g__annotex_lua_npages_int { #1 } }
+
+\cs_new_protected:Npn \annotexLuaSetSearch #1 #2 #3 #4 #5
+  {
+    \tl_gset:Nn \g__annotex_lua_found_tl   { #1 }
+    \tl_gset:Nn \g__annotex_lua_rects_tl   { #2 }
+    \tl_gset:Nn \g__annotex_lua_anchoru_tl { #3 }
+    \tl_gset:Nn \g__annotex_lua_anchorv_tl { #4 }
+    \tl_gset:Nn \g__annotex_lua_notev_tl   { #5 }
+  }
+
+\cs_new_protected:Npn \__annotex_get_pdf_page_count:n #1
+  {
+    \sys_if_engine_luatex:TF
+      {
+        \int_gzero:N \g__annotex_lua_npages_int
+        \directlua{ annotex.tex_get_num_pages("\luaescapestring{\unexpanded{#1}}") }
+        \int_gset_eq:NN \g__annotex_pdf_total_pages_int \g__annotex_lua_npages_int
+      }
+      {
+        \sys_if_engine_pdftex:TF
+          {
+            \pdfximage { #1 }
+            \int_gset:Nn \g__annotex_pdf_total_pages_int { \pdflastximagepages }
+          }
+          {
+            \sys_if_engine_xetex:TF
+              {
+                \int_gset:Nn \g__annotex_pdf_total_pages_int
+                  { \XeTeXpdfpagecount "#1" }
+              }
+              {
+                \int_gset:Nn \g__annotex_pdf_total_pages_int { 0 }
+              }
+          }
+      }
+  }
+
+\cs_new_protected:Npn \__annotex_set_physical_page_size:nn #1 #2
+  {
+    \dim_set:Nn \paperwidth  { #1 }
+    \dim_set:Nn \paperheight { #2 }
+    \sys_if_engine_luatex:TF
+      {
+        \pagewidth  = \dim_eval:n { #1 } \scan_stop:
+        \pageheight = \dim_eval:n { #2 } \scan_stop:
+      }
+      {
+        \pdfpagewidth  = \dim_eval:n { #1 } \scan_stop:
+        \pdfpageheight = \dim_eval:n { #2 } \scan_stop:
+      }
+  }
+
+% Format integer according to number-format + prefix/suffix
+\cs_new:Npn \__annotex_format_number:n #1
+  {
+    \tl_use:N \l__annotex_number_prefix_tl
+    \str_case:VnF \l__annotex_number_format_tl
+      {
+        { arabic } { \int_to_arabic:n { #1 } }
+        { alph   } { \int_to_alph:n   { #1 } }
+        { Alph   } { \int_to_Alph:n   { #1 } }
+        { roman  } { \int_to_roman:n  { #1 } }
+        { Roman  } { \int_to_Roman:n  { #1 } }
+      }
+      { \int_to_arabic:n { #1 } }
+    \tl_use:N \l__annotex_number_suffix_tl
+  }
+
+% Check if page #1 is selected by \g__annotex_load_pages_tl
+\cs_new_protected:Npn \__annotex_if_page_in_range:nTF #1 #2 #3
+  {
+    \str_case:VnF \g__annotex_load_pages_tl
+      {
+        { all       } { #2 }
+        { annotated } { #3 }
+      }
+      {
+        \bool_set_false:N \l__annotex_tmpa_bool
+        \clist_map_inline:Nn \g__annotex_load_pages_tl
+          {
+            \tl_set:Nn \l__annotex_tmpa_tl { ##1 }
+            \tl_if_in:NnTF \l__annotex_tmpa_tl { - }
+              {
+                \__annotex_check_dash_range:nww { #1 } ##1 \q_stop
+              }
+              {
+                \int_compare:nNnT { #1 } = { ##1 }
+                  { \bool_set_true:N \l__annotex_tmpa_bool }
+              }
+          }
+        \bool_if:NTF \l__annotex_tmpa_bool { #2 } { #3 }
+      }
+  }
+
+\cs_new_protected:Npn \__annotex_check_dash_range:nww #1 #2 - #3 \q_stop
+  {
+    \tl_if_blank:nTF { #2 }
+      { \int_set:Nn \l__annotex_tmpa_int { 1 } }
+      { \int_set:Nn \l__annotex_tmpa_int { #2 } }
+    \tl_if_blank:nTF { #3 }
+      { \int_set_eq:NN \l__annotex_tmpb_int \g__annotex_pdf_total_pages_int }
+      { \int_set:Nn \l__annotex_tmpb_int { #3 } }
+    \bool_if:nT
+      {
+        \int_compare_p:n { #1 >= \l__annotex_tmpa_int }
+        &&
+        \int_compare_p:n { #1 <= \l__annotex_tmpb_int }
+      }
+      { \bool_set_true:N \l__annotex_tmpa_bool }
+  }
+
+% Ensure dynamic box register exists for note #1
+\cs_new_protected:Npn \__annotex_ensure_note_box:n #1
+  {
+    \box_if_exist:cF { g__annotex_notebox_#1_box }
+      { \box_new:c { g__annotex_notebox_#1_box } }
+  }
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%% 5. Container Resolution (Sidebar vs In-Page Areas + Book Symmetry)
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\cs_new_protected:Npn \__annotex_compute_page_geometry:n #1
+  {
+    % Load original PDF page into box to obtain exact natural dimensions
+    \hbox_set:Nn \l__annotex_pdf_box
+      { \includegraphics [ page = #1 ] { \g__annotex_pdf_file_tl } }
+    \dim_set:Nn \l__annotex_pdf_w_dim { \box_wd:N \l__annotex_pdf_box }
+    \dim_set:Nn \l__annotex_pdf_h_dim
+      { \box_ht:N \l__annotex_pdf_box + \box_dp:N \l__annotex_pdf_box }
+
+    % Determine parity for book symmetry (true = even)
+    \int_set:Nn \l__annotex_tmpa_int { #1 + \l__annotex_parity_offset_int }
+    \int_if_even:nTF { \l__annotex_tmpa_int }
+      { \bool_set_true:N  \l__annotex_page_is_even_bool }
+      { \bool_set_false:N \l__annotex_page_is_even_bool }
+
+    % Sidebar dimensions & side resolution
+    \bool_if:NTF \l__annotex_sidebar_bool
+      {
+        \regex_match:nVTF { [a-zA-Z] } \l__annotex_sidebar_width_tl
+          { \dim_set:Nn \l__annotex_sidebar_w_dim { \l__annotex_sidebar_width_tl } }
+          {
+            \dim_set:Nn \l__annotex_sidebar_w_dim
+              {
+                \fp_eval:n
+                  { (\l__annotex_sidebar_width_tl) * \dim_to_fp:n { \l__annotex_pdf_w_dim } } pt
+              }
+          }
+        \str_case:VnF \l__annotex_sidebar_side_tl
+          {
+            { right } { \tl_set:Nn \l__annotex_eff_side_tl { right } }
+            { left  } { \tl_set:Nn \l__annotex_eff_side_tl { left  } }
+            { outer }
+              {
+                \bool_if:NTF \l__annotex_page_is_even_bool
+                  { \tl_set:Nn \l__annotex_eff_side_tl { left  } }
+                  { \tl_set:Nn \l__annotex_eff_side_tl { right } }
+              }
+            { inner }
+              {
+                \bool_if:NTF \l__annotex_page_is_even_bool
+                  { \tl_set:Nn \l__annotex_eff_side_tl { right } }
+                  { \tl_set:Nn \l__annotex_eff_side_tl { left  } }
+              }
+          }
+          { \tl_set:Nn \l__annotex_eff_side_tl { right } }
+      }
+      {
+        \dim_zero:N \l__annotex_sidebar_w_dim
+        \tl_set:Nn \l__annotex_eff_side_tl { none }
+      }
+
+    \dim_set:Nn \l__annotex_total_w_dim
+      { \l__annotex_pdf_w_dim + \l__annotex_sidebar_w_dim }
+    \dim_set_eq:NN \l__annotex_total_h_dim \l__annotex_pdf_h_dim
+
+    \str_if_eq:VnTF \l__annotex_eff_side_tl { left }
+      {
+        \dim_set_eq:NN \l__annotex_pdf_x_dim \l__annotex_sidebar_w_dim
+        \dim_zero:N \l__annotex_sidebar_x_dim
+      }
+      {
+        \dim_zero:N \l__annotex_pdf_x_dim
+        \dim_set_eq:NN \l__annotex_sidebar_x_dim \l__annotex_pdf_w_dim
+      }
+
+    % Resolve annotation containers for this page
+    \int_zero:N \l__annotex_cont_count_int
+    \prop_clear:N \l__annotex_cont_prop
+
+    \bool_if:NTF \l__annotex_sidebar_bool
+      {
+        \int_set:Nn \l__annotex_cont_count_int { 1 }
+        \prop_put:Nnx \l__annotex_cont_prop { 1:x }
+          { \dim_eval:n { \l__annotex_sidebar_x_dim + \l__annotex_sidebar_pad_x_dim } }
+        \prop_put:Nnx \l__annotex_cont_prop { 1:w }
+          { \dim_eval:n { \l__annotex_sidebar_w_dim - 2\l__annotex_sidebar_pad_x_dim } }
+        \prop_put:Nnx \l__annotex_cont_prop { 1:ymin }
+          { \dim_to_decimal:n { \l__annotex_sidebar_pad_top_dim } }
+        \prop_put:Nnx \l__annotex_cont_prop { 1:ymax }
+          { \dim_to_decimal:n { \l__annotex_total_h_dim - \l__annotex_sidebar_pad_bottom_dim } }
+        \prop_put:Nnx \l__annotex_cont_prop { 1:outer_x }
+          { \dim_eval:n { \l__annotex_sidebar_x_dim } }
+        \prop_put:Nnx \l__annotex_cont_prop { 1:outer_w }
+          { \dim_eval:n { \l__annotex_sidebar_w_dim } }
+      }
+      {
+        % In-page areas: use local sequence if touched, else global sequence
+        \bool_if:NF \l__annotex_local_areas_touched_bool
+          { \seq_set_eq:NN \l__annotex_areas_seq \g__annotex_global_areas_seq }
+
+        \seq_map_inline:Nn \l__annotex_areas_seq
+          { \__annotex_register_page_area:nnnnnn ##1 }
+
+        % Fallback if no matching area exists on this page
+        \int_compare:nNnT { \l__annotex_cont_count_int } = { 0 }
+          {
+            \int_compare:nNnT { \l__annotex_note_count_int } > { 0 }
+              { \msg_warning:nnn { annotex } { no-note-area } { #1 } }
+            \__annotex_register_page_area:nnnnnn { 5 } { 72 } { 95 } { 98 } { all } { Note~Area }
+          }
+      }
+  }
+
+\cs_new_protected:Npn \__annotex_register_page_area:nnnnnn #1 #2 #3 #4 #5 #6
+  {
+    % #1=r1, #2=c1, #3=r2, #4=c2, #5=pages(all/odd/even), #6=label
+    \bool_set_true:N \l__annotex_tmpa_bool
+    \str_if_eq:nnT { #5 } { odd }
+      { \bool_if:NT \l__annotex_page_is_even_bool { \bool_set_false:N \l__annotex_tmpa_bool } }
+    \str_if_eq:nnT { #5 } { even }
+      { \bool_if:NF \l__annotex_page_is_even_bool { \bool_set_false:N \l__annotex_tmpa_bool } }
+
+    \bool_if:NT \l__annotex_tmpa_bool
+      {
+        % Normalize ordering
+        \fp_set:Nn \l__annotex_tmpa_fp { min(#1, #3) } % r_top
+        \fp_set:Nn \l__annotex_tmpb_fp { max(#1, #3) } % r_bot
+        % Apply book-mode horizontal mirroring on even pages for `all`-page areas
+        \bool_if:nTF
+          {
+            \l__annotex_book_bool
+            && \l__annotex_page_is_even_bool
+            && \str_if_eq_p:nn { #5 } { all }
+          }
+          {
+            \fp_set:Nn \l__annotex_tmpc_fp { \l__annotex_cols_int - max(#2, #4) }
+            \tl_set:Nx \l__annotex_tmpa_tl { \fp_eval:n { \l__annotex_cols_int - min(#2, #4) } }
+          }
+          {
+            \fp_set:Nn \l__annotex_tmpc_fp { min(#2, #4) }
+            \tl_set:Nx \l__annotex_tmpa_tl { \fp_eval:n { max(#2, #4) } }
+          }
+
+        \int_incr:N \l__annotex_cont_count_int
+        \tl_set:Nx \l__annotex_tmpb_tl { \int_use:N \l__annotex_cont_count_int }
+
+        % Store normalized row/col box for frame drawing
+        \prop_put:Nxx \l__annotex_cont_prop { \l__annotex_tmpb_tl :r1 } { \fp_use:N \l__annotex_tmpa_fp }
+        \prop_put:Nxx \l__annotex_cont_prop { \l__annotex_tmpb_tl :r2 } { \fp_use:N \l__annotex_tmpb_fp }
+        \prop_put:Nxx \l__annotex_cont_prop { \l__annotex_tmpb_tl :c1 } { \fp_use:N \l__annotex_tmpc_fp }
+        \prop_put:Nxx \l__annotex_cont_prop { \l__annotex_tmpb_tl :c2 } { \l__annotex_tmpa_tl }
+        \prop_put:Nxn \l__annotex_cont_prop { \l__annotex_tmpb_tl :label } { #6 }
+
+        % Convert to physical pt coordinates (x from page left, y from page top)
+        \dim_set:Nn \l__annotex_tmpa_dim
+          {
+            \l__annotex_pdf_x_dim
+            + \fp_eval:n { (\l__annotex_tmpc_fp / \l__annotex_cols_int) * \dim_to_fp:n { \l__annotex_pdf_w_dim } } pt
+          }
+        \dim_set:Nn \l__annotex_tmpb_dim
+          {
+            \fp_eval:n { ((\l__annotex_tmpa_tl - \l__annotex_tmpc_fp) / \l__annotex_cols_int) * \dim_to_fp:n { \l__annotex_pdf_w_dim } } pt
+          }
+
+        \prop_put:Nxx \l__annotex_cont_prop { \l__annotex_tmpb_tl :outer_x }
+          { \dim_use:N \l__annotex_tmpa_dim }
+        \prop_put:Nxx \l__annotex_cont_prop { \l__annotex_tmpb_tl :outer_w }
+          { \dim_use:N \l__annotex_tmpb_dim }
+        \prop_put:Nxx \l__annotex_cont_prop { \l__annotex_tmpb_tl :x }
+          { \dim_eval:n { \l__annotex_tmpa_dim + \l__annotex_box_pad_dim } }
+        \prop_put:Nxx \l__annotex_cont_prop { \l__annotex_tmpb_tl :w }
+          { \dim_eval:n { \dim_max:nn { 24pt } { \l__annotex_tmpb_dim - 2\l__annotex_box_pad_dim } } }
+        \prop_put:Nxx \l__annotex_cont_prop { \l__annotex_tmpb_tl :ymin }
+          {
+            \fp_eval:n
+              {
+                (\l__annotex_tmpa_fp / \l__annotex_rows_int) * \dim_to_fp:n { \l__annotex_pdf_h_dim }
+                + \dim_to_fp:n { \l__annotex_box_pad_dim }
+              }
+          }
+        \prop_put:Nxx \l__annotex_cont_prop { \l__annotex_tmpb_tl :ymax }
+          {
+            \fp_eval:n
+              {
+                (\l__annotex_tmpb_fp / \l__annotex_rows_int) * \dim_to_fp:n { \l__annotex_pdf_h_dim }
+                - \dim_to_fp:n { \l__annotex_box_pad_dim }
+              }
+          }
+      }
+  }
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%% 6. Note Registration & Number Allocation
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+% Compute label & numbered flag for a new note
+\cs_new_protected:Npn \__annotex_allocate_note_label:NN #1 #2
+  {
+    % #1 = out label tl, #2 = out is_numbered bool
+    \bool_set_true:N #2
+    \str_if_eq:VnT \l__annotex_numbering_tl { none }
+      { \bool_set_false:N #2 }
+    \str_if_eq:VnT \l__annotex_n_numbered_tl { false }
+      { \bool_set_false:N #2 }
+    \str_if_eq:VnT \l__annotex_n_numbered_tl { true }
+      { \bool_set_true:N #2 }
+
+    \tl_if_empty:NTF \l__annotex_n_label_tl
+      {
+        \bool_if:NTF #2
+          {
+            \int_gincr:N \g__annotex_note_counter_int
+            \tl_set:Nx #1
+              { \__annotex_format_number:n { \int_use:N \g__annotex_note_counter_int } }
+          }
+          {
+            \tl_clear:N #1
+          }
+      }
+      {
+        % Explicit per-note custom label (does not disturb global counter unless numbered=true?)
+        \bool_set_true:N #2
+        \tl_set_eq:NN #1 \l__annotex_n_label_tl
+      }
+  }
+
+% Snapshot current marker/bulb/note style options onto note #1
+\cs_new_protected:Npn \__annotex_snapshot_note_style:n #1
+  {
+    \prop_put:Nnx \l__annotex_note_prop { #1:m_shape }     { \l__annotex_marker_shape_tl }
+    \prop_put:Nnx \l__annotex_note_prop { #1:m_color }     { \l__annotex_marker_color_tl }
+    \prop_put:Nnx \l__annotex_note_prop { #1:m_hl }        { \l__annotex_marker_highlight_tl }
+    \prop_put:Nnx \l__annotex_note_prop { #1:m_op }        { \fp_use:N \l__annotex_marker_opacity_fp }
+    \prop_put:Nnx \l__annotex_note_prop { #1:m_top }       { \fp_use:N \l__annotex_marker_text_opacity_fp }
+    \prop_put:Nnx \l__annotex_note_prop { #1:m_blend }     { \bool_if:NTF \l__annotex_marker_blend_bool { 1 } { 0 } }
+    \prop_put:Nnx \l__annotex_note_prop { #1:m_border }    { \l__annotex_marker_border_tl }
+    \prop_put:Nnx \l__annotex_note_prop { #1:m_bw }        { \dim_use:N \l__annotex_marker_border_width_dim }
+    \prop_put:Nnx \l__annotex_note_prop { #1:m_bold }      { \bool_if:NTF \l__annotex_marker_bold_bool { 1 } { 0 } }
+    \prop_put:Nnx \l__annotex_note_prop { #1:m_ul }        { \bool_if:NTF \l__annotex_marker_underline_bool { 1 } { 0 } }
+    \prop_put:NnV \l__annotex_note_prop { #1:m_font }      \l__annotex_marker_font_tl
+    \prop_put:Nnx \l__annotex_note_prop { #1:m_size }      { \dim_use:N \l__annotex_marker_size_dim }
+    \prop_put:Nnx \l__annotex_note_prop { #1:m_scale }     { \fp_use:N \l__annotex_marker_scale_fp }
+    \prop_put:NnV \l__annotex_note_prop { #1:m_style }     \l__annotex_marker_style_tl
+    \prop_put:NnV \l__annotex_note_prop { #1:m_cmd }       \l__annotex_marker_cmd_tl
+
+    \prop_put:Nnx \l__annotex_note_prop { #1:b_hl }        { \l__annotex_bulb_highlight_tl }
+    \prop_put:Nnx \l__annotex_note_prop { #1:b_color }     { \l__annotex_bulb_color_tl }
+    \prop_put:Nnx \l__annotex_note_prop { #1:b_border }    { \l__annotex_bulb_border_tl }
+    \prop_put:Nnx \l__annotex_note_prop { #1:b_op }        { \fp_use:N \l__annotex_bulb_opacity_fp }
+    \prop_put:Nnx \l__annotex_note_prop { #1:b_scale }     { \fp_use:N \l__annotex_bulb_scale_fp }
+    \prop_put:Nnx \l__annotex_note_prop { #1:b_rays }      { \bool_if:NTF \l__annotex_bulb_rays_bool { 1 } { 0 } }
+    \prop_put:NnV \l__annotex_note_prop { #1:b_cmd }       \l__annotex_bulb_cmd_tl
+
+    \prop_put:NnV \l__annotex_note_prop { #1:n_font }      \l__annotex_note_font_tl
+    \prop_put:Nnx \l__annotex_note_prop { #1:n_fsize }     { \dim_to_decimal:n { \l__annotex_note_font_size_dim } }
+    \prop_put:Nnx \l__annotex_note_prop { #1:n_lspread }   { \fp_use:N \l__annotex_note_line_spread_fp }
+    \prop_put:Nnx \l__annotex_note_prop { #1:n_color }     { \l__annotex_note_color_tl }
+    \prop_put:Nnx \l__annotex_note_prop { #1:n_style }     { \l__annotex_note_style_tl }
+    \prop_put:Nnx \l__annotex_note_prop { #1:n_accent }    { \l__annotex_note_accent_tl }
+    \prop_put:Nnx \l__annotex_note_prop { #1:n_bg }        { \l__annotex_note_bg_tl }
+    \prop_put:Nnx \l__annotex_note_prop { #1:n_align }     { \l__annotex_note_align_tl }
+    \prop_put:Nnx \l__annotex_note_prop { #1:n_badge }     { \l__annotex_note_badge_tl }
+
+    \prop_put:Nnx \l__annotex_note_prop { #1:conn }        { \bool_if:NTF \l__annotex_connector_bool { 1 } { 0 } }
+    \prop_put:Nnx \l__annotex_note_prop { #1:conn_color }  { \l__annotex_connector_color_tl }
+    \prop_put:Nnx \l__annotex_note_prop { #1:conn_op }     { \fp_use:N \l__annotex_connector_opacity_fp }
+    \prop_put:Nnx \l__annotex_note_prop { #1:conn_w }      { \dim_use:N \l__annotex_connector_width_dim }
+    \prop_put:NnV \l__annotex_note_prop { #1:conn_style }  \l__annotex_connector_style_tl
+  }
+\cs_generate_variant:Nn \__annotex_snapshot_note_style:n { x }
+
+% Build a note's typeset \vbox for exact width #2 at current \l__annotex_page_font_scale_fp
+\cs_new_protected:Npn \__annotex_typeset_note_box:nn #1 #2
+  {
+    \__annotex_ensure_note_box:n { #1 }
+    \prop_get:NnN \l__annotex_note_prop { #1:kind }      \l__annotex_tmpa_tl
+    \prop_get:NnN \l__annotex_note_prop { #1:numbered }  \l__annotex_tmpb_tl
+    \prop_get:NnN \l__annotex_note_prop { #1:label }     \l__annotex_tmpc_tl
+
+    \vbox_gset:cn { g__annotex_notebox_#1_box }
+      {
+        \dim_set:Nn \hsize { #2 }
+        \dim_zero:N \parindent
+        \noindent
+        \annotex@typeset@single@note { #1 } { #2 }
+          { \fp_use:N \l__annotex_page_font_scale_fp }
+          { \l__annotex_tmpb_tl }
+          { \l__annotex_tmpc_tl }
+      }
+    \prop_put:Nnx \l__annotex_note_prop { #1:height }
+      {
+        \dim_to_decimal:n
+          {
+            \box_ht:c { g__annotex_notebox_#1_box }
+            + \box_dp:c { g__annotex_notebox_#1_box }
+          }
+      }
+  }
+\cs_generate_variant:Nn \__annotex_typeset_note_box:nn { nV, nx }
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%% 7. Auto-Floating & Auto-Fit Font-Sizing Layout Solver
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\fp_new:N  \l__annotex_fit_ratio_fp
+\fp_new:N  \l__annotex_fit_min_scale_fp
+\fp_new:N  \l__annotex_fit_prev_fail_fp
+\fp_new:N  \l__annotex_eff_sep_fp
+\int_new:N \l__annotex_fit_iter_int
+
+% Typeset all notes at current \l__annotex_page_font_scale_fp and rebuild chains
+\cs_new_protected:Npn \__annotex_typeset_and_build_chains:
+  {
+    \fp_set:Nn \l__annotex_eff_sep_fp
+      { max(2.0, \dim_to_fp:n { \l__annotex_note_sep_dim } * \l__annotex_page_font_scale_fp) }
+    \int_step_inline:nn { \l__annotex_note_count_int }
+      {
+        \__annotex_assign_note_container:n { ##1 }
+        \prop_get:NnN \l__annotex_note_prop { ##1:cont } \l__annotex_tmpa_tl
+        \prop_get:NxN \l__annotex_cont_prop { \l__annotex_tmpa_tl :w } \l__annotex_tmpb_tl
+        \__annotex_typeset_note_box:nV { ##1 } \l__annotex_tmpb_tl
+      }
+    \int_zero:N \l__annotex_chain_count_int
+    \prop_clear:N \l__annotex_chain_prop
+    \__annotex_build_chains:
+  }
+
+% Compute overall overflow ratio (> 1 means notes exceed page capacity)
+\cs_new_protected:Npn \__annotex_measure_page_overflow_ratio:
+  {
+    \fp_zero:N \l__annotex_tmpa_fp % total required height across page
+    \fp_zero:N \l__annotex_tmpb_fp % total available height across page
+    \fp_set:Nn \l__annotex_fit_ratio_fp { 0.0 }
+
+    \int_step_inline:nn { \l__annotex_cont_count_int }
+      {
+        \fp_set:Nn \l__annotex_avail_fp
+          {
+            max(20.0,
+              \prop_item:Nn \l__annotex_cont_prop { ##1:ymax }
+              - \prop_item:Nn \l__annotex_cont_prop { ##1:ymin }
+            )
+          }
+        \fp_add:Nn \l__annotex_tmpb_fp { \l__annotex_avail_fp }
+
+        \fp_zero:N \l__annotex_sumh_fp
+        \int_zero:N \l__annotex_tmpa_int
+        \int_step_inline:nn { \l__annotex_chain_count_int }
+          {
+            \str_if_eq:enT { \prop_item:Nn \l__annotex_chain_prop { ####1:cont } } { ##1 }
+              {
+                \int_incr:N \l__annotex_tmpa_int
+                \fp_add:Nn \l__annotex_sumh_fp
+                  { \prop_item:Nn \l__annotex_chain_prop { ####1:height } }
+              }
+          }
+        \int_compare:nNnT { \l__annotex_tmpa_int } > { 0 }
+          {
+            \fp_set:Nn \l__annotex_tot_fp
+              { \l__annotex_sumh_fp + (\l__annotex_tmpa_int - 1) * \l__annotex_eff_sep_fp }
+            \fp_add:Nn \l__annotex_tmpa_fp { \l__annotex_tot_fp }
+            % For single-container pages, exact ratio is tot/avail
+            \int_compare:nNnT { \l__annotex_cont_count_int } = { 1 }
+              { \fp_set:Nn \l__annotex_fit_ratio_fp { \l__annotex_tot_fp / \l__annotex_avail_fp } }
+          }
+      }
+    % For multi-container pages, allow spilling across boxes, so compare total req vs total avail
+    \int_compare:nNnT { \l__annotex_cont_count_int } > { 1 }
+      { \fp_set:Nn \l__annotex_fit_ratio_fp { \l__annotex_tmpa_fp / max(20.0, \l__annotex_tmpb_fp) } }
+  }
+
+% Assign each note to a container, auto-fit font size if needed, and compute exact y_top
+\cs_new_protected:Npn \__annotex_solve_page_layout:
+  {
+    \int_zero:N \l__annotex_chain_count_int
+    \prop_clear:N \l__annotex_chain_prop
+    \seq_clear:N \l__annotex_overflow_chains_seq
+    \fp_set:Nn \l__annotex_page_font_scale_fp { 1.0 }
+
+    \int_compare:nNnT { \l__annotex_note_count_int } > { 0 }
+      {
+        % Initial pass at configured base note-font-size (scale = 1.0)
+        \__annotex_typeset_and_build_chains:
+        \__annotex_measure_page_overflow_ratio:
+
+        % Auto-fit: if notes overflow and auto-fit=true, shrink font size iteratively so all fit!
+        \bool_if:nT
+          {
+            \l__annotex_autofit_bool
+            && \fp_compare_p:nNn { \l__annotex_fit_ratio_fp } > { 1.0 }
+          }
+          {
+            \fp_set:Nn \l__annotex_fit_min_scale_fp
+              {
+                min(1.0,
+                  \dim_to_fp:n { \l__annotex_min_font_size_dim }
+                  / max(1.0, \dim_to_fp:n { \l__annotex_note_font_size_dim })
+                )
+              }
+            \fp_set:Nn \l__annotex_fit_prev_fail_fp { 1.0 }
+            \int_zero:N \l__annotex_fit_iter_int
+
+            \bool_while_do:nn
+              {
+                \fp_compare_p:nNn { \l__annotex_fit_ratio_fp } > { 1.0 }
+                && \fp_compare_p:nNn { \l__annotex_page_font_scale_fp } > { \l__annotex_fit_min_scale_fp + 0.002 }
+                && \int_compare_p:nNn { \l__annotex_fit_iter_int } < { 10 }
+              }
+              {
+                \int_incr:N \l__annotex_fit_iter_int
+                \fp_set_eq:NN \l__annotex_fit_prev_fail_fp \l__annotex_page_font_scale_fp
+                % Height scales ~ s^2 (font size * line wrapping), so step by sqrt(1/ratio)
+                \fp_set:Nn \l__annotex_page_font_scale_fp
+                  {
+                    max(\l__annotex_fit_min_scale_fp,
+                      min(\l__annotex_page_font_scale_fp * 0.94,
+                        \l__annotex_page_font_scale_fp * sqrt(1.0 / \l__annotex_fit_ratio_fp) * 0.97
+                      )
+                    )
+                  }
+                \__annotex_typeset_and_build_chains:
+                \__annotex_measure_page_overflow_ratio:
+              }
+
+            % Polish step: if we overshot downward (ratio < 0.88), try midpoint once for larger legible font
+            \bool_if:nT
+              {
+                \fp_compare_p:n { \l__annotex_fit_ratio_fp <= 0.88 }
+                && \fp_compare_p:nNn { \l__annotex_fit_prev_fail_fp - \l__annotex_page_font_scale_fp } > { 0.04 }
+              }
+              {
+                \fp_set:Nn \l__annotex_tmpc_fp { \l__annotex_page_font_scale_fp }
+                \fp_set:Nn \l__annotex_page_font_scale_fp
+                  { 0.5 * (\l__annotex_page_font_scale_fp + \l__annotex_fit_prev_fail_fp) }
+                \__annotex_typeset_and_build_chains:
+                \__annotex_measure_page_overflow_ratio:
+                \fp_compare:nNnT { \l__annotex_fit_ratio_fp } > { 1.0 }
+                  {
+                    \fp_set_eq:NN \l__annotex_page_font_scale_fp \l__annotex_tmpc_fp
+                    \__annotex_typeset_and_build_chains:
+                    \__annotex_measure_page_overflow_ratio:
+                  }
+              }
+
+            \msg_info:nnxxx { annotex } { autofit-adjusted }
+              { \int_use:N \l__annotex_cur_page_int }
+              { \fp_eval:n { round(\dim_to_fp:n { \l__annotex_note_font_size_dim } * \l__annotex_page_font_scale_fp, 2) } }
+              { \fp_eval:n { round(\l__annotex_page_font_scale_fp, 2) } }
+          }
+
+        % Solve vertical anti-collision placement per container
+        \int_step_inline:nn { \l__annotex_cont_count_int }
+          {
+            \__annotex_solve_container:n { ##1 }
+          }
+      }
+  }
+
+\cs_new_protected:Npn \__annotex_assign_note_container:n #1
+  {
+    \prop_get:NnN \l__annotex_note_prop { #1:area_pref } \l__annotex_tmpa_tl
+    \int_set:Nn \l__annotex_tmpa_int { \l__annotex_tmpa_tl }
+    \bool_if:nTF
+      {
+        \int_compare_p:n { \l__annotex_tmpa_int >= 1 }
+        &&
+        \int_compare_p:n { \l__annotex_tmpa_int <= \l__annotex_cont_count_int }
+      }
+      {
+        \prop_put:Nnx \l__annotex_note_prop { #1:cont }
+          { \int_use:N \l__annotex_tmpa_int }
+      }
+      {
+        % Auto-select container: if only 1 container, use 1; else pick closest vertically
+        \int_compare:nNnTF { \l__annotex_cont_count_int } = { 1 }
+          { \prop_put:Nnn \l__annotex_note_prop { #1:cont } { 1 } }
+          {
+            \prop_get:NnN \l__annotex_note_prop { #1:kind } \l__annotex_tmpb_tl
+            \prop_get:NnN \l__annotex_note_prop { #1:placement } \l__annotex_tmpc_tl
+            \bool_if:nTF
+              {
+                \str_if_eq_p:Vn \l__annotex_tmpb_tl { memo }
+                && \str_if_eq_p:Vn \l__annotex_tmpc_tl { follow }
+                && \int_compare_p:nNn { #1 } > { 1 }
+              }
+              {
+                \prop_get:NxN \l__annotex_note_prop
+                  { \int_eval:n { #1 - 1 } :cont } \l__annotex_tmpa_tl
+                \prop_put:NnV \l__annotex_note_prop { #1:cont } \l__annotex_tmpa_tl
+              }
+              {
+                % Choose container whose [ymin, ymax] is closest to note target_y
+                \prop_get:NnN \l__annotex_note_prop { #1:target_y } \l__annotex_tmpa_tl
+                \fp_set:Nn \l__annotex_tmpa_fp { \l__annotex_tmpa_tl }
+                \fp_set:Nn \l__annotex_tmpb_fp { 1e9 }
+                \int_set:Nn \l__annotex_tmpb_int { 1 }
+                \int_step_inline:nn { \l__annotex_cont_count_int }
+                  {
+                    \fp_set:Nn \l__annotex_tmpc_fp
+                      {
+                        max(0,
+                          \prop_item:Nn \l__annotex_cont_prop { ##1:ymin } - \l__annotex_tmpa_fp,
+                          \l__annotex_tmpa_fp - \prop_item:Nn \l__annotex_cont_prop { ##1:ymax }
+                        )
+                      }
+                    \fp_compare:nNnT { \l__annotex_tmpc_fp } < { \l__annotex_tmpb_fp }
+                      {
+                        \fp_set_eq:NN \l__annotex_tmpb_fp \l__annotex_tmpc_fp
+                        \int_set:Nn \l__annotex_tmpb_int { ##1 }
+                      }
+                  }
+                \prop_put:Nnx \l__annotex_note_prop { #1:cont }
+                  { \int_use:N \l__annotex_tmpb_int }
+              }
+          }
+      }
+  }
+
+\cs_new_protected:Npn \__annotex_build_chains:
+  {
+    \fp_set_eq:NN \l__annotex_tmpc_fp \l__annotex_eff_sep_fp
+    \int_step_inline:nn { \l__annotex_note_count_int }
+      {
+        \prop_get:NnN \l__annotex_note_prop { ##1:kind }      \l__annotex_tmpa_tl
+        \prop_get:NnN \l__annotex_note_prop { ##1:placement } \l__annotex_tmpb_tl
+        \prop_get:NnN \l__annotex_note_prop { ##1:cont }      \l__annotex_tmpc_tl
+
+        \bool_set_false:N \l__annotex_tmpa_bool
+        \bool_if:nT
+          {
+            \str_if_eq_p:Vn \l__annotex_tmpa_tl { memo }
+            && \str_if_eq_p:Vn \l__annotex_tmpb_tl { follow }
+            && \int_compare_p:nNn { \l__annotex_chain_count_int } > { 0 }
+          }
+          {
+            % Attach to previous chain if in same container
+            \str_if_eq:eeT
+              { \prop_item:Ne \l__annotex_chain_prop { \int_use:N \l__annotex_chain_count_int :cont } }
+              { \l__annotex_tmpc_tl }
+              { \bool_set_true:N \l__annotex_tmpa_bool }
+          }
+
+        \bool_if:NTF \l__annotex_tmpa_bool
+          {
+            \tl_set:Nx \l_tmpa_tl { \int_use:N \l__annotex_chain_count_int }
+            \prop_put:Nxx \l__annotex_chain_prop { \l_tmpa_tl :items }
+              { \prop_item:Ne \l__annotex_chain_prop { \l_tmpa_tl :items } , ##1 }
+            \prop_put:Nxx \l__annotex_chain_prop { \l_tmpa_tl :height }
+              {
+                \fp_eval:n
+                  {
+                    \prop_item:Ne \l__annotex_chain_prop { \l_tmpa_tl :height }
+                    + \l__annotex_tmpc_fp
+                    + \prop_item:Nn \l__annotex_note_prop { ##1:height }
+                  }
+              }
+            \prop_put:Nxx \l__annotex_chain_prop { \l_tmpa_tl :count }
+              { \int_eval:n { \prop_item:Ne \l__annotex_chain_prop { \l_tmpa_tl :count } + 1 } }
+          }
+          {
+            \int_incr:N \l__annotex_chain_count_int
+            \tl_set:Nx \l_tmpa_tl { \int_use:N \l__annotex_chain_count_int }
+            \prop_put:Nxx \l__annotex_chain_prop { \l_tmpa_tl :items } { ##1 }
+            \prop_put:Nxx \l__annotex_chain_prop { \l_tmpa_tl :cont }  { \l__annotex_tmpc_tl }
+            \prop_put:Nxx \l__annotex_chain_prop { \l_tmpa_tl :order } { ##1 }
+            \prop_put:Nxx \l__annotex_chain_prop { \l_tmpa_tl :count } { 1 }
+            \prop_put:Nxx \l__annotex_chain_prop { \l_tmpa_tl :height }
+              { \prop_item:Nn \l__annotex_note_prop { ##1:height } }
+
+            % Target y of chain head
+            \str_if_eq:VnTF \l__annotex_tmpa_tl { memo }
+              {
+                \str_case:VnF \l__annotex_tmpb_tl
+                  {
+                    { top }
+                      {
+                        \prop_put:Nxx \l__annotex_chain_prop { \l_tmpa_tl :target }
+                          { \prop_item:Ne \l__annotex_cont_prop { \l__annotex_tmpc_tl :ymin } }
+                      }
+                    { bottom }
+                      {
+                        \prop_put:Nxx \l__annotex_chain_prop { \l_tmpa_tl :target }
+                          { \prop_item:Ne \l__annotex_cont_prop { \l__annotex_tmpc_tl :ymax } }
+                      }
+                    { row }
+                      {
+                        \prop_put:Nxx \l__annotex_chain_prop { \l_tmpa_tl :target }
+                          { \prop_item:Nn \l__annotex_note_prop { ##1:target_y } }
+                      }
+                  }
+                  {
+                    % follow as very first note -> pin to top!
+                    \prop_put:Nxx \l__annotex_chain_prop { \l_tmpa_tl :target }
+                      { \prop_item:Ne \l__annotex_cont_prop { \l__annotex_tmpc_tl :ymin } }
+                  }
+              }
+              {
+                \prop_put:Nxx \l__annotex_chain_prop { \l_tmpa_tl :target }
+                  { \prop_item:Nn \l__annotex_note_prop { ##1:target_y } }
+              }
+          }
+      }
+  }
+
+% Sequence and arrays for solving one container
+\seq_new:N  \l__annotex_c_list_seq
+\prop_new:N \l__annotex_sol_prop
+\fp_new:N   \l__annotex_ymin_fp
+\fp_new:N   \l__annotex_ymax_fp
+\fp_new:N   \l__annotex_avail_fp
+\fp_new:N   \l__annotex_gap_fp
+\fp_new:N   \l__annotex_sumh_fp
+\fp_new:N   \l__annotex_tot_fp
+\fp_new:N   \l__annotex_scale_fp
+
+\cs_new_protected:Npn \__annotex_solve_container:n #1
+  {
+    \seq_clear:N \l__annotex_c_list_seq
+    \int_step_inline:nn { \l__annotex_chain_count_int }
+      {
+        \str_if_eq:enT { \prop_item:Nn \l__annotex_chain_prop { ##1:cont } } { #1 }
+          { \seq_put_right:Nn \l__annotex_c_list_seq { ##1 } }
+      }
+
+    \int_set:Nn \l__annotex_tmpa_int { \seq_count:N \l__annotex_c_list_seq }
+    \int_compare:nNnT { \l__annotex_tmpa_int } > { 0 }
+      {
+        % Sort chains by target_y (if note-order=position)
+        \str_if_eq:VnT \l__annotex_note_order_tl { position }
+          {
+            \seq_sort:Nn \l__annotex_c_list_seq
+              {
+                \fp_compare:nNnTF
+                  { \prop_item:Nn \l__annotex_chain_prop { ##1:target } }
+                  >
+                  { \prop_item:Nn \l__annotex_chain_prop { ##2:target } }
+                  { \sort_return_swapped: }
+                  {
+                    \fp_compare:nNnTF
+                      { \prop_item:Nn \l__annotex_chain_prop { ##1:target } }
+                      <
+                      { \prop_item:Nn \l__annotex_chain_prop { ##2:target } }
+                      { \sort_return_same: }
+                      {
+                        \int_compare:nNnTF
+                          { \prop_item:Nn \l__annotex_chain_prop { ##1:order } }
+                          >
+                          { \prop_item:Nn \l__annotex_chain_prop { ##2:order } }
+                          { \sort_return_swapped: }
+                          { \sort_return_same: }
+                      }
+                  }
+              }
+          }
+
+        \fp_set:Nn \l__annotex_ymin_fp  { \prop_item:Nn \l__annotex_cont_prop { #1:ymin } }
+        \fp_set:Nn \l__annotex_ymax_fp  { \prop_item:Nn \l__annotex_cont_prop { #1:ymax } }
+        \fp_set:Nn \l__annotex_avail_fp { max(20, \l__annotex_ymax_fp - \l__annotex_ymin_fp) }
+        \fp_set_eq:NN \l__annotex_gap_fp \l__annotex_eff_sep_fp
+        \fp_set:Nn \l__annotex_scale_fp { 1.0 }
+
+        % Check total height; spill excess chains to next container if multiple boxes exist
+        \__annotex_check_and_handle_overflow:n { #1 }
+
+        % Re-count remaining chains in this container
+        \int_set:Nn \l__annotex_tmpa_int { \seq_count:N \l__annotex_c_list_seq }
+        \int_compare:nNnT { \l__annotex_tmpa_int } > { 0 }
+          {
+            % Compute sum of heights and total height with effective gap
+            \fp_zero:N \l__annotex_sumh_fp
+            \seq_map_inline:Nn \l__annotex_c_list_seq
+              {
+                \fp_add:Nn \l__annotex_sumh_fp
+                  { \prop_item:Nn \l__annotex_chain_prop { ##1:height } }
+              }
+            \fp_set:Nn \l__annotex_tot_fp
+              { \l__annotex_sumh_fp + (\l__annotex_tmpa_int - 1) * \l__annotex_gap_fp }
+
+            % If overflowing slightly, tighten gap down to 2pt if that makes it fit
+            \fp_compare:nNnT { \l__annotex_tot_fp } > { \l__annotex_avail_fp }
+              {
+                \int_compare:nNnT { \l__annotex_tmpa_int } > { 1 }
+                  {
+                    \fp_set:Nn \l__annotex_gap_fp
+                      {
+                        max(2.0,
+                          (\l__annotex_avail_fp - \l__annotex_sumh_fp) / (\l__annotex_tmpa_int - 1)
+                        )
+                      }
+                    \fp_set:Nn \l__annotex_tot_fp
+                      { \l__annotex_sumh_fp + (\l__annotex_tmpa_int - 1) * \l__annotex_gap_fp }
+                  }
+              }
+
+            \prop_clear:N \l__annotex_sol_prop
+
+            \fp_compare:nTF { \l__annotex_tot_fp <= \l__annotex_avail_fp }
+              {
+                % Fits cleanly! Run chosen float solver
+                \str_if_eq:VnTF \l__annotex_float_mode_tl { balanced }
+                  { \__annotex_solve_pava:n { \l__annotex_tmpa_int } }
+                  { \__annotex_solve_cascade:n { \l__annotex_tmpa_int } }
+              }
+              {
+                % Forced font size or past min-note-font-size: pack from top and clip cleanly!
+                \msg_warning:nnxx { annotex } { notes-overflow }
+                  { \int_use:N \l__annotex_cur_page_int }
+                  { \fp_eval:n { round(\l__annotex_tot_fp - \l__annotex_avail_fp, 1) } }
+                \__annotex_pack_from_top:n { \l__annotex_tmpa_int }
+              }
+
+            % Unpack chain placed positions onto individual notes
+            \__annotex_unpack_chain_positions:nn { #1 } { \l__annotex_tmpa_int }
+          }
+      }
+  }
+
+\cs_new_protected:Npn \__annotex_check_and_handle_overflow:n #1
+  {
+    % Spill excess chains ONLY to subsequent in-page annotation boxes (never creates extra pages)
+    \int_compare:nNnT { #1 } < { \l__annotex_cont_count_int }
+      {
+        \fp_zero:N \l__annotex_sumh_fp
+        \seq_clear:N \l_tmpa_seq % kept chains
+        \seq_clear:N \l_tmpb_seq % spilled chains
+        \bool_set_false:N \l_tmpa_bool
+        \seq_map_inline:Nn \l__annotex_c_list_seq
+          {
+            \fp_set:Nn \l__annotex_tmpa_fp
+              { \prop_item:Nn \l__annotex_chain_prop { ##1:height } }
+            \fp_set:Nn \l__annotex_tmpb_fp
+              {
+                \l__annotex_sumh_fp
+                + ( \seq_if_empty:NTF \l_tmpa_seq { 0 } { \l__annotex_gap_fp } )
+                + \l__annotex_tmpa_fp
+              }
+            \bool_if:nTF
+              {
+                !\l_tmpa_bool
+                &&
+                \fp_compare_p:n { \l__annotex_tmpb_fp <= \l__annotex_avail_fp }
+              }
+              {
+                \seq_put_right:Nn \l_tmpa_seq { ##1 }
+                \fp_set_eq:NN \l__annotex_sumh_fp \l__annotex_tmpb_fp
+              }
+              {
+                \bool_set_true:N \l_tmpa_bool
+                \seq_put_right:Nn \l_tmpb_seq { ##1 }
+              }
+          }
+        \seq_if_empty:NF \l_tmpb_seq
+          {
+            \seq_set_eq:NN \l__annotex_c_list_seq \l_tmpa_seq
+            % Re-assign spilled chains to next container (and re-typeset to its width!)
+            \int_set:Nn \l__annotex_tmpb_int { #1 + 1 }
+            \prop_get:NxN \l__annotex_cont_prop
+              { \int_use:N \l__annotex_tmpb_int :w } \l__annotex_tmpb_tl
+            \seq_map_inline:Nn \l_tmpb_seq
+              {
+                \prop_put:Nnx \l__annotex_chain_prop { ##1:cont }
+                  { \int_use:N \l__annotex_tmpb_int }
+                \fp_zero:N \l__annotex_tmpc_fp
+                \int_zero:N \l__annotex_tmpc_int
+                \clist_map_inline:xn { \prop_item:Nn \l__annotex_chain_prop { ##1:items } }
+                  {
+                    \prop_put:Nnx \l__annotex_note_prop { ####1:cont }
+                      { \int_use:N \l__annotex_tmpb_int }
+                    \__annotex_typeset_note_box:nV { ####1 } \l__annotex_tmpb_tl
+                    \int_incr:N \l__annotex_tmpc_int
+                    \fp_add:Nn \l__annotex_tmpc_fp
+                      {
+                        \prop_item:Nn \l__annotex_note_prop { ####1:height }
+                        + ( \int_compare:nNnTF { \l__annotex_tmpc_int } > { 1 }
+                            { \l__annotex_eff_sep_fp } { 0 } )
+                      }
+                  }
+                \prop_put:Nnx \l__annotex_chain_prop { ##1:height }
+                  { \fp_use:N \l__annotex_tmpc_fp }
+              }
+          }
+      }
+  }
+
+% Pack sequentially from y_min (used when scaling or compact overflow)
+\cs_new_protected:Npn \__annotex_pack_from_top:n #1
+  {
+    \fp_set_eq:NN \l__annotex_tmpa_fp \l__annotex_ymin_fp
+    \int_step_inline:nn { #1 }
+      {
+        \tl_set:Nx \l__annotex_tmpa_tl { \seq_item:Nn \l__annotex_c_list_seq { ##1 } }
+        \prop_put:Nnx \l__annotex_sol_prop { ##1 } { \fp_use:N \l__annotex_tmpa_fp }
+        \fp_add:Nn \l__annotex_tmpa_fp
+          {
+            \l__annotex_scale_fp *
+            ( \prop_item:Ne \l__annotex_chain_prop { \l__annotex_tmpa_tl :height }
+              + \l__annotex_gap_fp )
+          }
+      }
+  }
+
+% Cascade solver: exact row alignment + downward push + upward rebound from y_max
+\cs_new_protected:Npn \__annotex_solve_cascade:n #1
+  {
+    % Forward pass
+    \int_step_inline:nn { #1 }
+      {
+        \tl_set:Nx \l__annotex_tmpa_tl { \seq_item:Nn \l__annotex_c_list_seq { ##1 } }
+        \fp_set:Nn \l__annotex_tmpa_fp
+          { \prop_item:Ne \l__annotex_chain_prop { \l__annotex_tmpa_tl :target } }
+        \int_compare:nNnTF { ##1 } = { 1 }
+          {
+            \fp_set:Nn \l__annotex_tmpb_fp { max(\l__annotex_ymin_fp, \l__annotex_tmpa_fp) }
+          }
+          {
+            \tl_set:Nx \l__annotex_tmpb_tl
+              { \seq_item:Nn \l__annotex_c_list_seq { \int_eval:n { ##1 - 1 } } }
+            \fp_set:Nn \l__annotex_tmpb_fp
+              {
+                max(\l__annotex_tmpa_fp,
+                  \prop_item:Ne \l__annotex_sol_prop { \int_eval:n { ##1 - 1 } }
+                  + \prop_item:Ne \l__annotex_chain_prop { \l__annotex_tmpb_tl :height }
+                  + \l__annotex_gap_fp)
+              }
+          }
+        \prop_put:Nnx \l__annotex_sol_prop { ##1 } { \fp_use:N \l__annotex_tmpb_fp }
+      }
+
+    % Backward pass (rebound from bottom edge y_max)
+    \tl_set:Nx \l__annotex_tmpa_tl { \seq_item:Nn \l__annotex_c_list_seq { #1 } }
+    \fp_set:Nn \l__annotex_tmpa_fp
+      {
+        \prop_item:Nn \l__annotex_sol_prop { #1 }
+        + \prop_item:Ne \l__annotex_chain_prop { \l__annotex_tmpa_tl :height }
+      }
+    \fp_compare:nNnT { \l__annotex_tmpa_fp } > { \l__annotex_ymax_fp }
+      {
+        \prop_put:Nnx \l__annotex_sol_prop { #1 }
+          {
+            \fp_eval:n
+              {
+                \l__annotex_ymax_fp
+                - \prop_item:Ne \l__annotex_chain_prop { \l__annotex_tmpa_tl :height }
+              }
+          }
+        \int_step_inline:nnnn { #1 - 1 } { -1 } { 1 }
+          {
+            \tl_set:Nx \l__annotex_tmpa_tl { \seq_item:Nn \l__annotex_c_list_seq { ##1 } }
+            \fp_set:Nn \l__annotex_tmpb_fp
+              {
+                min(
+                  \prop_item:Nn \l__annotex_sol_prop { ##1 },
+                  \prop_item:Ne \l__annotex_sol_prop { \int_eval:n { ##1 + 1 } }
+                  - \prop_item:Ne \l__annotex_chain_prop { \l__annotex_tmpa_tl :height }
+                  - \l__annotex_gap_fp
+                )
+              }
+            \prop_put:Nnx \l__annotex_sol_prop { ##1 } { \fp_use:N \l__annotex_tmpb_fp }
+          }
+      }
+  }
+
+% Balanced PAVA solver (exact 1D box-constrained isotonic regression)
+\prop_new:N \l__annotex_pava_prop
+\int_new:N  \l__annotex_pava_top_int
+
+\cs_new_protected:Npn \__annotex_solve_pava:n #1
+  {
+    \prop_clear:N \l__annotex_pava_prop
+    \int_zero:N \l__annotex_pava_top_int
+
+    % Compute cumulative offsets S_k and run unconstrained PAVA on z_k = target_k - S_k
+    \fp_zero:N \l__annotex_tmpa_fp % S_k
+    \int_step_inline:nn { #1 }
+      {
+        \tl_set:Nx \l__annotex_tmpa_tl { \seq_item:Nn \l__annotex_c_list_seq { ##1 } }
+        \prop_put:Nnx \l__annotex_pava_prop { S:##1 } { \fp_use:N \l__annotex_tmpa_fp }
+        \fp_set:Nn \l__annotex_tmpb_fp
+          {
+            \prop_item:Ne \l__annotex_chain_prop { \l__annotex_tmpa_tl :target }
+            - \l__annotex_tmpa_fp
+          }
+        \fp_add:Nn \l__annotex_tmpa_fp
+          {
+            \prop_item:Ne \l__annotex_chain_prop { \l__annotex_tmpa_tl :height }
+            + \l__annotex_gap_fp
+          }
+
+        % Push new singleton block
+        \int_incr:N \l__annotex_pava_top_int
+        \tl_set:Nx \l__annotex_tmpb_tl { \int_use:N \l__annotex_pava_top_int }
+        \prop_put:Nxx \l__annotex_pava_prop { b:\l__annotex_tmpb_tl :s } { ##1 }
+        \prop_put:Nxx \l__annotex_pava_prop { b:\l__annotex_tmpb_tl :e } { ##1 }
+        \prop_put:Nxx \l__annotex_pava_prop { b:\l__annotex_tmpb_tl :sum } { \fp_use:N \l__annotex_tmpb_fp }
+        \prop_put:Nxx \l__annotex_pava_prop { b:\l__annotex_tmpb_tl :cnt } { 1 }
+
+        % Merge adjacent violating blocks (explicit short-circuiting)
+        \bool_set_true:N \l__annotex_tmpa_bool
+        \bool_while_do:nn { \l__annotex_tmpa_bool }
+          {
+            \int_compare:nNnTF { \l__annotex_pava_top_int } > { 1 }
+              {
+                \fp_compare:nNnTF
+                  {
+                    \prop_item:Ne \l__annotex_pava_prop { b:\int_eval:n{\l__annotex_pava_top_int - 1}:sum }
+                    / \prop_item:Ne \l__annotex_pava_prop { b:\int_eval:n{\l__annotex_pava_top_int - 1}:cnt }
+                  }
+                  >
+                  {
+                    \prop_item:Ne \l__annotex_pava_prop { b:\int_use:N \l__annotex_pava_top_int :sum }
+                    / \prop_item:Ne \l__annotex_pava_prop { b:\int_use:N \l__annotex_pava_top_int :cnt }
+                  }
+                  {
+                    \tl_set:Nx \l__annotex_tmpb_tl { \int_eval:n { \l__annotex_pava_top_int - 1 } }
+                    \tl_set:Nx \l__annotex_tmpc_tl { \int_use:N \l__annotex_pava_top_int }
+                    \prop_put:Nxx \l__annotex_pava_prop { b:\l__annotex_tmpb_tl :e }
+                      { \prop_item:Ne \l__annotex_pava_prop { b:\l__annotex_tmpc_tl :e } }
+                    \prop_put:Nxx \l__annotex_pava_prop { b:\l__annotex_tmpb_tl :sum }
+                      {
+                        \fp_eval:n
+                          {
+                            \prop_item:Ne \l__annotex_pava_prop { b:\l__annotex_tmpb_tl :sum }
+                            + \prop_item:Ne \l__annotex_pava_prop { b:\l__annotex_tmpc_tl :sum }
+                          }
+                      }
+                    \prop_put:Nxx \l__annotex_pava_prop { b:\l__annotex_tmpb_tl :cnt }
+                      {
+                        \int_eval:n
+                          {
+                            \prop_item:Ne \l__annotex_pava_prop { b:\l__annotex_tmpb_tl :cnt }
+                            + \prop_item:Ne \l__annotex_pava_prop { b:\l__annotex_tmpc_tl :cnt }
+                          }
+                      }
+                    \int_decr:N \l__annotex_pava_top_int
+                  }
+                  { \bool_set_false:N \l__annotex_tmpa_bool }
+              }
+              { \bool_set_false:N \l__annotex_tmpa_bool }
+          }
+      }
+
+    % Clamp block means to [L, U] = [y_min, y_max - tot] and compute p_k = q_k + S_k
+    \fp_set:Nn \l__annotex_tmpc_fp { \l__annotex_ymax_fp - \l__annotex_tot_fp }
+    \int_step_inline:nn { \l__annotex_pava_top_int }
+      {
+        \fp_set:Nn \l__annotex_tmpa_fp
+          {
+            min(\l__annotex_tmpc_fp,
+              max(\l__annotex_ymin_fp,
+                \prop_item:Nn \l__annotex_pava_prop { b:##1:sum }
+                / \prop_item:Nn \l__annotex_pava_prop { b:##1:cnt }
+              )
+            )
+          }
+        \int_step_inline:nnn
+          { \prop_item:Nn \l__annotex_pava_prop { b:##1:s } }
+          { \prop_item:Nn \l__annotex_pava_prop { b:##1:e } }
+          {
+            \prop_put:Nnx \l__annotex_sol_prop { ####1 }
+              {
+                \fp_eval:n
+                  { \l__annotex_tmpa_fp + \prop_item:Nn \l__annotex_pava_prop { S:####1 } }
+              }
+          }
+      }
+  }
+
+\cs_new_protected:Npn \__annotex_unpack_chain_positions:nn #1 #2
+  {
+    \int_step_inline:nn { #2 }
+      {
+        \tl_set:Nx \l__annotex_tmpa_tl { \seq_item:Nn \l__annotex_c_list_seq { ##1 } }
+        \fp_set:Nn \l__annotex_tmpa_fp { \prop_item:Nn \l__annotex_sol_prop { ##1 } }
+        \clist_map_inline:xn { \prop_item:Ne \l__annotex_chain_prop { \l__annotex_tmpa_tl :items } }
+          {
+            \prop_put:Nnx \l__annotex_note_prop { ####1:placed } { 1 }
+            \prop_put:Nnx \l__annotex_note_prop { ####1:placed_cont } { #1 }
+            \prop_put:Nnx \l__annotex_note_prop { ####1:placed_y }
+              { \fp_use:N \l__annotex_tmpa_fp }
+            \prop_put:Nnx \l__annotex_note_prop { ####1:placed_scale }
+              { \fp_use:N \l__annotex_scale_fp }
+            \fp_add:Nn \l__annotex_tmpa_fp
+              {
+                \l__annotex_scale_fp *
+                ( \prop_item:Nn \l__annotex_note_prop { ####1:height } + \l__annotex_gap_fp )
+              }
+          }
+      }
+  }
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%% 8. Page Rendering & Shipout Pipeline
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\cs_new_protected:Npn \__annotex_shipout_canvas:nn #1 #2
+  {
+    % #1 = total width, #2 = total height; canvas is in \l__annotex_canvas_box
+    \dim_set_eq:NN \l__annotex_saved_pw_dim \paperwidth
+    \dim_set_eq:NN \l__annotex_saved_ph_dim \paperheight
+    \clearpage
+    \__annotex_set_physical_page_size:nn { #1 } { #2 }
+    \thispagestyle{empty}
+    \AddToHookNext{shipout/background}
+      {
+        \put(0pt, -\dim_eval:n{#2})
+          { \box_use:N \l__annotex_canvas_box }
+      }
+    \null
+    \clearpage
+    \__annotex_set_physical_page_size:nn
+      { \l__annotex_saved_pw_dim }
+      { \l__annotex_saved_ph_dim }
+  }
+
+\cs_new_protected:Npn \__annotex_render_current_page:n #1
+  {
+    \__annotex_compute_page_geometry:n { #1 }
+    \__annotex_solve_page_layout:
+
+    % Determine effective opacities
+    \tl_if_empty:NTF \l__annotex_grid_opacity_tl
+      { \tl_set:Nx \l__annotex_tmpa_tl { \fp_use:N \l__annotex_opacity_fp } }
+      { \tl_set_eq:NN \l__annotex_tmpa_tl \l__annotex_grid_opacity_tl }
+
+    \tl_if_empty:NTF \l__annotex_box_opacity_tl
+      { \tl_set:Nx \l__annotex_tmpb_tl { \fp_use:N \l__annotex_opacity_fp } }
+      { \tl_set_eq:NN \l__annotex_tmpb_tl \l__annotex_box_opacity_tl }
+
+    % Determine whether to draw box frames
+    \bool_set_false:N \l__annotex_tmpa_bool
+    \bool_if:NF \l__annotex_sidebar_bool
+      {
+        \str_case:Vn \l__annotex_box_frame_tl
+          {
+            { true } { \bool_set_true:N \l__annotex_tmpa_bool }
+            { auto } { \bool_if:NT \l__annotex_grid_bool { \bool_set_true:N \l__annotex_tmpa_bool } }
+          }
+      }
+
+    % Assemble full-bleed TikZ canvas
+    \hbox_set:Nn \l__annotex_canvas_box
+      {
+        \annotex@build@page@canvas
+          { \l__annotex_tmpa_tl }
+          { \l__annotex_tmpb_tl }
+          { \bool_if:NTF \l__annotex_tmpa_bool { 1 } { 0 } }
+      }
+
+    \__annotex_shipout_canvas:nn { \l__annotex_total_w_dim } { \l__annotex_total_h_dim }
+  }
+\cs_generate_variant:Nn \__annotex_render_current_page:n { x }
+
+% Flush unannotated pages from (last_emitted + 1) up to #1
+\int_new:N \l__annotex_flush_target_int
+\cs_new_protected:Npn \__annotex_flush_up_to:n #1
+  {
+    \bool_if:NT \g__annotex_pdf_loaded_bool
+      {
+        \int_set:Nn \l__annotex_flush_target_int
+          { \int_min:nn { #1 } { \g__annotex_pdf_total_pages_int } }
+        \int_while_do:nNnn { \g__annotex_last_emitted_page_int } < { \l__annotex_flush_target_int }
+          {
+            \int_gincr:N \g__annotex_last_emitted_page_int
+            \__annotex_if_page_in_range:nTF { \g__annotex_last_emitted_page_int }
+              {
+                \group_begin:
+                  \int_zero:N \l__annotex_note_count_int
+                  \prop_clear:N \l__annotex_note_prop
+                  \seq_clear:N \l__annotex_hl_seq
+                  \seq_clear:N \l__annotex_rect_seq
+                  \bool_set_false:N \l__annotex_local_areas_touched_bool
+                  \__annotex_render_current_page:x { \int_use:N \g__annotex_last_emitted_page_int }
+                \group_end:
+              }
+              { }
+          }
+      }
+  }
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%% 9. Public User Commands & Environments
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\NewDocumentCommand \annotexsetup { m }
+  { \keys_set:nn { annotex } { #1 } }
+
+\tl_new:N \g__annotex_area_transfer_tl
+
+\NewDocumentCommand \annotexarea { O{} m m m m }
+  {
+    \group_begin:
+      \tl_set:Nn \l__annotex_area_pages_tl { all }
+      \tl_clear:N \l__annotex_area_label_tl
+      \bool_set_false:N \l__annotex_area_replace_bool
+      \keys_set:nn { annotex / area } { #1 }
+      \tl_gset:Nx \g__annotex_area_transfer_tl
+        {
+          \exp_not:N \__annotex_store_area:nnnnnnn
+            { #2 } { #3 } { #4 } { #5 }
+            { \bool_if:NTF \l__annotex_area_replace_bool { true } { false } }
+            { \l__annotex_area_pages_tl }
+            { \exp_not:V \l__annotex_area_label_tl }
+        }
+    \group_end:
+    \tl_use:N \g__annotex_area_transfer_tl
+  }
+
+\NewDocumentCommand \annotexclearareas { }
+  {
+    \bool_if:NTF \l__annotex_in_page_env_bool
+      {
+        \seq_clear:N \l__annotex_areas_seq
+        \bool_set_true:N \l__annotex_local_areas_touched_bool
+      }
+      { \seq_gclear:N \g__annotex_global_areas_seq }
+  }
+
+\NewDocumentCommand \annotexload { O{} m }
+  {
+    % Flush any previously loaded PDF first if auto-flush is enabled
+    \bool_if:nT { \g__annotex_pdf_loaded_bool && \g__annotex_auto_flush_bool }
+      { \__annotex_flush_up_to:n { \g__annotex_pdf_total_pages_int } }
+
+    \keys_set:nn { annotex } { #1 }
+    \tl_gset:Nn \g__annotex_pdf_file_tl { #2 }
+    \__annotex_get_pdf_page_count:n { #2 }
+    \int_compare:nNnTF { \g__annotex_pdf_total_pages_int } > { 0 }
+      {
+        \bool_gset_true:N \g__annotex_pdf_loaded_bool
+        \int_gzero:N \g__annotex_last_emitted_page_int
+        \bool_if:NF \g__annotex_counter_initialized_bool
+          {
+            \int_gset:Nn \g__annotex_note_counter_int
+              { \g__annotex_global_start_int - 1 }
+            \bool_gset_true:N \g__annotex_counter_initialized_bool
+          }
+      }
+      {
+        \bool_gset_false:N \g__annotex_pdf_loaded_bool
+        \msg_error:nnn { annotex } { pdf-not-found } { #2 }
+      }
+  }
+
+\NewDocumentCommand \annotexflush { }
+  {
+    \bool_if:NT \g__annotex_pdf_loaded_bool
+      { \__annotex_flush_up_to:n { \g__annotex_pdf_total_pages_int } }
+  }
+
+\NewExpandableDocumentCommand \annotexpagecount { }
+  { \int_use:N \g__annotex_pdf_total_pages_int }
+
+% Diagnostic command to dump Lua-extracted text of a page to the .log file
+\NewDocumentCommand \annotexdebugtext { m }
+  {
+    \sys_if_engine_luatex:T
+      {
+        \directlua
+          {
+            annotex.log_page_text(
+              "\luaescapestring{\g__annotex_pdf_file_tl}",
+              \int_eval:n { #1 }
+            )
+          }
+      }
+  }
+
+% Auto-flush remaining pages at end of document
+\AtEndDocument
+  {
+    \bool_if:nT { \g__annotex_pdf_loaded_bool && \g__annotex_auto_flush_bool }
+      { \__annotex_flush_up_to:n { \g__annotex_pdf_total_pages_int } }
+  }
+
+% Per-page annotation environment
+\int_new:N \l__annotex_saved_counter_int
+
+\NewDocumentEnvironment { annotexpage } { O{} m }
+  {
+    \bool_if:NF \g__annotex_pdf_loaded_bool
+      { \msg_error:nn { annotex } { no-pdf-loaded } }
+
+    \int_set:Nn \l__annotex_cur_page_int { #2 }
+    \bool_if:nT
+      {
+        \int_compare_p:nNn { \l__annotex_cur_page_int } < { 1 }
+        ||
+        \int_compare_p:nNn { \l__annotex_cur_page_int } > { \g__annotex_pdf_total_pages_int }
+      }
+      {
+        \msg_error:nnxx { annotex } { page-out-of-range }
+          { \int_use:N \l__annotex_cur_page_int }
+          { \int_use:N \g__annotex_pdf_total_pages_int }
+      }
+
+    % Flush any intervening unannotated pages before this page
+    \int_compare:nNnT { \l__annotex_cur_page_int } > { \g__annotex_last_emitted_page_int + 1 }
+      { \__annotex_flush_up_to:n { \l__annotex_cur_page_int - 1 } }
+
+    % Initialize environment-local state
+    \bool_set_true:N \l__annotex_in_page_env_bool
+    \bool_set_false:N \l__annotex_local_areas_touched_bool
+    \bool_set_false:N \l__annotex_explicit_start_bool
+    \int_zero:N \l__annotex_note_count_int
+    \prop_clear:N \l__annotex_note_prop
+    \seq_clear:N \l__annotex_hl_seq
+    \seq_clear:N \l__annotex_rect_seq
+
+    % Save global counter in case local-numbering=true
+    \int_set_eq:NN \l__annotex_saved_counter_int \g__annotex_note_counter_int
+
+    % Apply per-page option overrides (note: inherit=false resets visuals only!)
+    \keys_set:nn { annotex } { #1 }
+
+    % Handle per-page or explicit start-number reset
+    \bool_if:NTF \l__annotex_explicit_start_bool
+      { \int_gset:Nn \g__annotex_note_counter_int { \l__annotex_explicit_start_int - 1 } }
+      {
+        \str_if_eq:VnT \l__annotex_numbering_tl { per-page }
+          { \int_gset:Nn \g__annotex_note_counter_int { \l__annotex_page_start_int - 1 } }
+      }
+  }
+  {
+    % Render and ship out the annotated page
+    \__annotex_render_current_page:x { \int_use:N \l__annotex_cur_page_int }
+
+    % Update high-water mark of emitted pages
+    \int_compare:nNnT { \l__annotex_cur_page_int } > { \g__annotex_last_emitted_page_int }
+      { \int_gset_eq:NN \g__annotex_last_emitted_page_int \l__annotex_cur_page_int }
+
+    % Restore global counter if local-numbering=true
+    \bool_if:NT \l__annotex_local_numbering_bool
+      { \int_gset_eq:NN \g__annotex_note_counter_int \l__annotex_saved_counter_int }
+  }
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%% 10. The Three Core Note Commands + Highlight Helpers
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+% Transfer registers to propagate note metadata cleanly out of local option group
+\prop_new:N \g__annotex_transfer_prop
+\seq_new:N  \g__annotex_transfer_hl_seq
+
+\cs_new_protected:Npn \__annotex_commit_note_pos:nnnnnn #1 #2 #3 #4 #5 #6
+  {
+    \__annotex_snapshot_note_style:n { #1 }
+    \prop_put:Nnx \l__annotex_note_prop { #1:kind }      { pos }
+    \prop_put:Nnx \l__annotex_note_prop { #1:row }       { #2 }
+    \prop_put:Nnx \l__annotex_note_prop { #1:col }       { #3 }
+    \prop_put:Nnx \l__annotex_note_prop { #1:u }         { \fp_eval:n { (#3) / \l__annotex_cols_int } }
+    \prop_put:Nnx \l__annotex_note_prop { #1:v }         { \fp_eval:n { (#2) / \l__annotex_rows_int } }
+    \prop_put:Nnx \l__annotex_note_prop { #1:off_x }     { 0pt }
+    \prop_put:Nnx \l__annotex_note_prop { #1:off_y }     { 0pt }
+    \prop_put:Nnx \l__annotex_note_prop { #1:target_y }  { #4 }
+    \prop_put:Nnx \l__annotex_note_prop { #1:numbered }  { #5 }
+    \prop_put:Nnn \l__annotex_note_prop { #1:label }     { #6 }
+    \prop_put:Nnx \l__annotex_note_prop { #1:placement } { pos }
+    \prop_put:Nnx \l__annotex_note_prop { #1:area_pref } { \int_use:N \l__annotex_n_area_int }
+    \prop_gset_eq:NN \g__annotex_transfer_prop \l__annotex_note_prop
+  }
+\cs_generate_variant:Nn \__annotex_commit_note_pos:nnnnnn { xnnnnV }
+
+% Type 1: Coordinate-positioned note  \atxnote[opts]{row}{col}{content}
+\NewDocumentCommand \atxnote { O{} m m +m }
+  {
+    \bool_if:NTF \l__annotex_in_page_env_bool
+      {
+        \group_begin:
+          \tl_clear:N \l__annotex_n_label_tl
+          \tl_clear:N \l__annotex_n_numbered_tl
+          \int_zero:N \l__annotex_n_area_int
+          \keys_set:nn { annotex / note } { #1 }
+
+          \__annotex_allocate_note_label:NN \l__annotex_tmpa_tl \l__annotex_tmpa_bool
+
+          \hbox_set:Nn \l__annotex_pdf_box
+            { \includegraphics [ page = \int_use:N \l__annotex_cur_page_int ] { \g__annotex_pdf_file_tl } }
+          \fp_set:Nn \l__annotex_tmpa_fp
+            {
+              ((#2) / \l__annotex_rows_int)
+              * \dim_to_fp:n { \box_ht:N \l__annotex_pdf_box + \box_dp:N \l__annotex_pdf_box }
+            }
+
+          \tl_set:Nx \l__annotex_tmpb_tl { \int_eval:n { \l__annotex_note_count_int + 1 } }
+          \__annotex_commit_note_pos:xnnnnV
+            { \l__annotex_tmpb_tl }
+            { \fp_eval:n { #2 } }
+            { \fp_eval:n { #3 } }
+            { \fp_use:N \l__annotex_tmpa_fp }
+            { \bool_if:NTF \l__annotex_tmpa_bool { 1 } { 0 } }
+            \l__annotex_tmpa_tl
+        \group_end:
+        \prop_set_eq:NN \l__annotex_note_prop \g__annotex_transfer_prop
+        \int_incr:N \l__annotex_note_count_int
+        \prop_put:Nxn \l__annotex_note_prop { \int_use:N \l__annotex_note_count_int :body } { #4 }
+      }
+      { \msg_error:nnn { annotex } { outside-annotexpage } { \string\atxnote } }
+  }
+
+% Type 2: Vector-PDF sentence search & highlight note  \atxquote[opts]{sentence}{content}
+\NewDocumentCommand \atxquote { O{} m +m }
+  {
+    \bool_if:NTF \l__annotex_in_page_env_bool
+      {
+        \group_begin:
+          \tl_clear:N \l__annotex_n_label_tl
+          \tl_clear:N \l__annotex_n_numbered_tl
+          \int_zero:N \l__annotex_n_area_int
+          \keys_set:nn { annotex / note } { #1 }
+
+          \__annotex_allocate_note_label:NN \l__annotex_tmpa_tl \l__annotex_tmpa_bool
+
+          % Run Lua vector-PDF sentence locator
+          \tl_gset:Nn \g__annotex_lua_found_tl { 0 }
+          \tl_gclear:N \g__annotex_lua_rects_tl
+          \sys_if_engine_luatex:TF
+            {
+              \directlua
+                {
+                  annotex.tex_find_text(
+                    "\luaescapestring{\g__annotex_pdf_file_tl}",
+                    \int_use:N \l__annotex_cur_page_int,
+                    "\luaescapestring{\unexpanded{#2}}",
+                    "\luaescapestring{\l__annotex_occurrence_tl}",
+                    "\bool_if:NTF \l__annotex_ignore_case_bool { true } { false }",
+                    "\luaescapestring{\l__annotex_marker_pos_tl}",
+                    "\luaescapestring{\l__annotex_quote_align_tl}"
+                  )
+                }
+              \str_if_eq:VnF \g__annotex_lua_found_tl { 1 }
+                {
+                  \msg_warning:nnxxx { annotex } { quote-not-found }
+                    { \tl_to_str:n { #2 } }
+                    { \int_use:N \l__annotex_cur_page_int }
+                    { \g__annotex_pdf_file_tl }
+                }
+            }
+            {
+              \msg_warning:nnxx { annotex } { quote-requires-luatex }
+                { \tl_to_str:n { #2 } }
+                { \int_use:N \l__annotex_cur_page_int }
+            }
+
+          \hbox_set:Nn \l__annotex_pdf_box
+            { \includegraphics [ page = \int_use:N \l__annotex_cur_page_int ] { \g__annotex_pdf_file_tl } }
+          \dim_set:Nn \l__annotex_tmpa_dim
+            { \box_ht:N \l__annotex_pdf_box + \box_dp:N \l__annotex_pdf_box }
+
+          \tl_set:Nx \l__annotex_tmpb_tl { \int_eval:n { \l__annotex_note_count_int + 1 } }
+          \__annotex_snapshot_note_style:x { \l__annotex_tmpb_tl }
+
+          \str_if_eq:VnTF \g__annotex_lua_found_tl { 1 }
+            {
+              \prop_put:Nxx \l__annotex_note_prop { \l__annotex_tmpb_tl :kind } { quote }
+              \prop_put:Nxx \l__annotex_note_prop { \l__annotex_tmpb_tl :u } { \g__annotex_lua_anchoru_tl }
+              \prop_put:Nxx \l__annotex_note_prop { \l__annotex_tmpb_tl :v } { \g__annotex_lua_anchorv_tl }
+              % Offset marker slightly outside the end/start of highlighted sentence
+              \str_case:VnF \l__annotex_marker_pos_tl
+                {
+                  { start     } { \dim_set:Nn \l__annotex_tmpb_dim { -\l__annotex_marker_offset_x_dim } }
+                  { top-start } { \dim_set:Nn \l__annotex_tmpb_dim { -\l__annotex_marker_offset_x_dim } }
+                  { left      } { \dim_set:Nn \l__annotex_tmpb_dim { -\l__annotex_marker_offset_x_dim } }
+                }
+                { \dim_set_eq:NN \l__annotex_tmpb_dim \l__annotex_marker_offset_x_dim }
+              \prop_put:Nxx \l__annotex_note_prop { \l__annotex_tmpb_tl :off_x }
+                { \dim_use:N \l__annotex_tmpb_dim }
+              \prop_put:Nxx \l__annotex_note_prop { \l__annotex_tmpb_tl :off_y }
+                { \dim_use:N \l__annotex_marker_offset_y_dim }
+              \prop_put:Nxx \l__annotex_note_prop { \l__annotex_tmpb_tl :target_y }
+                { \fp_eval:n { \g__annotex_lua_notev_tl * \dim_to_fp:n { \l__annotex_tmpa_dim } } }
+
+              % Queue highlight rectangles with styling snapshot
+              \seq_put_right:Nx \l__annotex_hl_seq
+                {
+                  { \exp_not:V \g__annotex_lua_rects_tl }
+                  { \l__annotex_hl_color_tl }
+                  { \fp_use:N \l__annotex_hl_opacity_fp }
+                  { \bool_if:NTF \l__annotex_hl_blend_bool { 1 } { 0 } }
+                  { \l__annotex_hl_style_tl }
+                  { \dim_use:N \l__annotex_hl_radius_dim }
+                  { \dim_use:N \l__annotex_hl_pad_x_dim }
+                  { \dim_use:N \l__annotex_hl_pad_y_dim }
+                }
+            }
+            {
+              % Graceful fallback when sentence not found: keep note as memo!
+              \prop_put:Nxx \l__annotex_note_prop { \l__annotex_tmpb_tl :kind } { memo }
+              \prop_put:Nxx \l__annotex_note_prop { \l__annotex_tmpb_tl :target_y } { 0 }
+              \prop_put:Nxx \l__annotex_note_prop { \l__annotex_tmpb_tl :placement } { follow }
+            }
+
+          \prop_put:Nxx \l__annotex_note_prop { \l__annotex_tmpb_tl :numbered }
+            { \bool_if:NTF \l__annotex_tmpa_bool { 1 } { 0 } }
+          \prop_put:Nxx \l__annotex_note_prop { \l__annotex_tmpb_tl :label }
+            { \exp_not:V \l__annotex_tmpa_tl }
+          \prop_put:Nxx \l__annotex_note_prop { \l__annotex_tmpb_tl :area_pref }
+            { \int_use:N \l__annotex_n_area_int }
+
+          \prop_gset_eq:NN \g__annotex_transfer_prop \l__annotex_note_prop
+          \seq_gset_eq:NN  \g__annotex_transfer_hl_seq \l__annotex_hl_seq
+        \group_end:
+        \prop_set_eq:NN \l__annotex_note_prop \g__annotex_transfer_prop
+        \seq_set_eq:NN  \l__annotex_hl_seq \g__annotex_transfer_hl_seq
+        \int_incr:N \l__annotex_note_count_int
+        \prop_put:Nxn \l__annotex_note_prop { \int_use:N \l__annotex_note_count_int :body } { #3 }
+      }
+      { \msg_error:nnn { annotex } { outside-annotexpage } { \string\atxquote } }
+  }
+
+% Type 3: Pure unanchored margin/box note  \atxmemo[opts]{content}
+\NewDocumentCommand \atxmemo { O{} +m }
+  {
+    \bool_if:NTF \l__annotex_in_page_env_bool
+      {
+        \group_begin:
+          \tl_clear:N \l__annotex_n_label_tl
+          \tl_clear:N \l__annotex_n_numbered_tl
+          \tl_set:Nn  \l__annotex_n_placement_tl { follow }
+          \tl_clear:N \l__annotex_n_row_tl
+          \int_zero:N \l__annotex_n_area_int
+          \keys_set:nn { annotex / note } { #1 }
+
+          \__annotex_allocate_note_label:NN \l__annotex_tmpa_tl \l__annotex_tmpa_bool
+
+          \tl_set:Nx \l__annotex_tmpb_tl { \int_eval:n { \l__annotex_note_count_int + 1 } }
+          \__annotex_snapshot_note_style:x { \l__annotex_tmpb_tl }
+
+          \prop_put:Nxx \l__annotex_note_prop { \l__annotex_tmpb_tl :kind } { memo }
+          \prop_put:Nxx \l__annotex_note_prop { \l__annotex_tmpb_tl :numbered }
+            { \bool_if:NTF \l__annotex_tmpa_bool { 1 } { 0 } }
+          \prop_put:Nxx \l__annotex_note_prop { \l__annotex_tmpb_tl :label }
+            { \exp_not:V \l__annotex_tmpa_tl }
+          \prop_put:Nxx \l__annotex_note_prop { \l__annotex_tmpb_tl :area_pref }
+            { \int_use:N \l__annotex_n_area_int }
+
+          \tl_if_empty:NTF \l__annotex_n_row_tl
+            {
+              \prop_put:Nxx \l__annotex_note_prop { \l__annotex_tmpb_tl :placement }
+                { \l__annotex_n_placement_tl }
+              \prop_put:Nxx \l__annotex_note_prop { \l__annotex_tmpb_tl :target_y } { 0 }
+            }
+            {
+              \hbox_set:Nn \l__annotex_pdf_box
+                { \includegraphics [ page = \int_use:N \l__annotex_cur_page_int ] { \g__annotex_pdf_file_tl } }
+              \fp_set:Nn \l__annotex_tmpa_fp
+                {
+                  ((\l__annotex_n_row_tl) / \l__annotex_rows_int)
+                  * \dim_to_fp:n { \box_ht:N \l__annotex_pdf_box + \box_dp:N \l__annotex_pdf_box }
+                }
+              \prop_put:Nxx \l__annotex_note_prop { \l__annotex_tmpb_tl :placement } { row }
+              \prop_put:Nxx \l__annotex_note_prop { \l__annotex_tmpb_tl :target_y }
+                { \fp_use:N \l__annotex_tmpa_fp }
+            }
+
+          \prop_gset_eq:NN \g__annotex_transfer_prop \l__annotex_note_prop
+        \group_end:
+        \prop_set_eq:NN \l__annotex_note_prop \g__annotex_transfer_prop
+        \int_incr:N \l__annotex_note_count_int
+        \prop_put:Nxn \l__annotex_note_prop { \int_use:N \l__annotex_note_count_int :body } { #2 }
+      }
+      { \msg_error:nnn { annotex } { outside-annotexpage } { \string\atxmemo } }
+  }
+
+% Bonus Helper 1: Pure vector-PDF text highlight without margin note  \atxhl[opts]{sentence}
+\NewDocumentCommand \atxhl { O{} m }
+  {
+    \bool_if:NTF \l__annotex_in_page_env_bool
+      {
+        \group_begin:
+          \keys_set:nn { annotex } { #1 }
+          \tl_gset:Nn \g__annotex_lua_found_tl { 0 }
+          \tl_gclear:N \g__annotex_lua_rects_tl
+          \sys_if_engine_luatex:TF
+            {
+              \directlua
+                {
+                  annotex.tex_find_text(
+                    "\luaescapestring{\g__annotex_pdf_file_tl}",
+                    \int_use:N \l__annotex_cur_page_int,
+                    "\luaescapestring{\unexpanded{#2}}",
+                    "\luaescapestring{\l__annotex_occurrence_tl}",
+                    "\bool_if:NTF \l__annotex_ignore_case_bool { true } { false }",
+                    "end",
+                    "first"
+                  )
+                }
+              \str_if_eq:VnTF \g__annotex_lua_found_tl { 1 }
+                {
+                  \seq_put_right:Nx \l__annotex_hl_seq
+                    {
+                      { \exp_not:V \g__annotex_lua_rects_tl }
+                      { \l__annotex_hl_color_tl }
+                      { \fp_use:N \l__annotex_hl_opacity_fp }
+                      { \bool_if:NTF \l__annotex_hl_blend_bool { 1 } { 0 } }
+                      { \l__annotex_hl_style_tl }
+                      { \dim_use:N \l__annotex_hl_radius_dim }
+                      { \dim_use:N \l__annotex_hl_pad_x_dim }
+                      { \dim_use:N \l__annotex_hl_pad_y_dim }
+                    }
+                }
+                {
+                  \msg_warning:nnxxx { annotex } { quote-not-found }
+                    { \tl_to_str:n { #2 } }
+                    { \int_use:N \l__annotex_cur_page_int }
+                    { \g__annotex_pdf_file_tl }
+                }
+            }
+            {
+              \msg_warning:nnxx { annotex } { quote-requires-luatex }
+                { \tl_to_str:n { #2 } }
+                { \int_use:N \l__annotex_cur_page_int }
+            }
+          \seq_gset_eq:NN \g__annotex_transfer_hl_seq \l__annotex_hl_seq
+        \group_end:
+        \seq_set_eq:NN \l__annotex_hl_seq \g__annotex_transfer_hl_seq
+      }
+      { \msg_error:nnn { annotex } { outside-annotexpage } { \string\atxhl } }
+  }
+
+% Bonus Helper 2: Manual rectangular highlight / callout  \atxrect[opts]{r1}{c1}{r2}{c2}
+\seq_new:N \g__annotex_transfer_rect_seq
+\NewDocumentCommand \atxrect { O{} m m m m }
+  {
+    \bool_if:NTF \l__annotex_in_page_env_bool
+      {
+        \group_begin:
+          \keys_set:nn { annotex } { #1 }
+          \seq_put_right:Nx \l__annotex_rect_seq
+            {
+              { \fp_eval:n { min(#2,#4) / \l__annotex_rows_int } }
+              { \fp_eval:n { min(#3,#5) / \l__annotex_cols_int } }
+              { \fp_eval:n { max(#2,#4) / \l__annotex_rows_int } }
+              { \fp_eval:n { max(#3,#5) / \l__annotex_cols_int } }
+              { \l__annotex_hl_color_tl }
+              { \fp_use:N \l__annotex_hl_opacity_fp }
+              { \dim_use:N \l__annotex_hl_radius_dim }
+            }
+          \seq_gset_eq:NN \g__annotex_transfer_rect_seq \l__annotex_rect_seq
+        \group_end:
+        \seq_set_eq:NN \l__annotex_rect_seq \g__annotex_transfer_rect_seq
+      }
+      { \msg_error:nnn { annotex } { outside-annotexpage } { \string\atxrect } }
+  }
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%% 11. Expl3-to-TikZ Bridge Accessors
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\cs_new:Npn \annotex@prop@note #1 { \prop_item:Ne \l__annotex_note_prop { #1 } }
+\cs_new:Npn \annotex@prop@cont #1 { \prop_item:Ne \l__annotex_cont_prop { #1 } }
+\cs_new:Npn \annotex@fp@eval #1   { \fp_eval:n { #1 } }
+
+\cs_new_protected:Npn \annotex@if@note@empty #1 #2 #3
+  {
+    \prop_get:NeNTF \l__annotex_note_prop { #1 } \l__annotex_tmpa_tl
+      { \tl_if_empty:NTF \l__annotex_tmpa_tl { #2 } { #3 } }
+      { #2 }
+  }
+
+\cs_new_protected:Npn \__annotex_invoke_cmd_arg:nn #1 #2 { #1 { #2 } }
+\cs_generate_variant:Nn \__annotex_invoke_cmd_arg:nn { VV }
+
+\cs_new_protected:Npn \annotex@call@note@cmd #1 #2
+  {
+    \prop_get:NeN \l__annotex_note_prop { #1 } \l__annotex_tmpa_tl
+    \prop_get:NeN \l__annotex_note_prop { #2 } \l__annotex_tmpb_tl
+    \__annotex_invoke_cmd_arg:VV \l__annotex_tmpa_tl \l__annotex_tmpb_tl
+  }
+
+\cs_new_protected:Npn \annotex@call@note@cmd@zero #1
+  {
+    \prop_get:NeN \l__annotex_note_prop { #1 } \l__annotex_tmpa_tl
+    \tl_use:N \l__annotex_tmpa_tl
+  }
+
+\cs_new_protected:Npn \annotex@if@cont@empty #1 #2 #3
+  {
+    \prop_get:NeNTF \l__annotex_cont_prop { #1 } \l__annotex_tmpa_tl
+      { \tl_if_empty:NTF \l__annotex_tmpa_tl { #2 } { #3 } }
+      { #2 }
+  }
+
+\cs_new_protected:Npn \annotex@map@hl #1
+  { \seq_map_inline:Nn \l__annotex_hl_seq { #1 ##1 } }
+
+\cs_new_protected:Npn \annotex@map@rect #1
+  { \seq_map_inline:Nn \l__annotex_rect_seq { #1 ##1 } }
+
+\cs_new_protected:Npn \annotex@step@notes #1
+  { \int_step_inline:nn { \l__annotex_note_count_int } { #1 { ##1 } } }
+
+\cs_new_protected:Npn \annotex@step@conts #1
+  { \int_step_inline:nn { \l__annotex_cont_count_int } { #1 { ##1 } } }
+
+\cs_new_protected:Npn \annotex@map@contpage #1
+  {
+    \seq_map_inline:Nn \l_tmpb_seq
+      { #1 { ##1 } { \prop_item:Nn \l__annotex_sol_prop { ##1 } } }
+  }
+
+% Outer and inner FP loops (distinct registers so nested grid loops never clobber)
+\cs_new_protected:Npn \annotex@fp@loop #1 #2 #3 #4
+  {
+    \fp_set:Nn \l__annotex_loopa_fp { #1 }
+    \fp_while_do:nNnn { \l__annotex_loopa_fp } < { #3 }
+      {
+        \exp_args:Nx #4 { \fp_eval:n { round(\l__annotex_loopa_fp, 4) } }
+        \fp_add:Nn \l__annotex_loopa_fp { #2 }
+      }
+  }
+
+\cs_new_protected:Npn \annotex@fp@loopB #1 #2 #3 #4
+  {
+    \fp_set:Nn \l__annotex_loopb_fp { #1 }
+    \fp_while_do:nNnn { \l__annotex_loopb_fp } < { #3 }
+      {
+        \exp_args:Nx #4 { \fp_eval:n { round(\l__annotex_loopb_fp, 4) } }
+        \fp_add:Nn \l__annotex_loopb_fp { #2 }
+      }
+  }
+
+\cs_new_protected:Npn \annotex@use@notebox #1
+  { \box_use:c { g__annotex_notebox_#1_box } }
+
+\cs_new:Npn \annotex@if@sidebar { \bool_if:NTF \l__annotex_sidebar_bool }
+\cs_new:Npn \annotex@if@sidebar@rule { \bool_if:NTF \l__annotex_sidebar_rule_bool }
+\cs_new:Npn \annotex@if@grid { \bool_if:NTF \l__annotex_grid_bool }
+\cs_new:Npn \annotex@if@minor@grid { \bool_if:NTF \l__annotex_minor_grid_bool }
+\cs_new:Npn \annotex@if@inline@labels { \bool_if:NTF \l__annotex_inline_labels_bool }
+\cs_new:Npn \annotex@if@box@label { \bool_if:NTF \l__annotex_box_label_bool }
+
+\cs_new:Npn \annotex@str@ifeq #1 #2 { \str_if_eq:eeTF { #1 } { #2 } }
+
+\cs_new:Npn \annotex@dim@pdfw      { \dim_use:N \l__annotex_pdf_w_dim }
+\cs_new:Npn \annotex@dim@pdfh      { \dim_use:N \l__annotex_pdf_h_dim }
+\cs_new:Npn \annotex@dim@pdfx      { \dim_use:N \l__annotex_pdf_x_dim }
+\cs_new:Npn \annotex@dim@sidew     { \dim_use:N \l__annotex_sidebar_w_dim }
+\cs_new:Npn \annotex@dim@sidex     { \dim_use:N \l__annotex_sidebar_x_dim }
+\cs_new:Npn \annotex@dim@totw      { \dim_use:N \l__annotex_total_w_dim }
+\cs_new:Npn \annotex@dim@toth      { \dim_use:N \l__annotex_total_h_dim }
+\cs_new:Npn \annotex@dim@siderulew { \dim_use:N \l__annotex_sidebar_rule_width_dim }
+\cs_new:Npn \annotex@dim@gridlw    { \dim_use:N \l__annotex_grid_line_width_dim }
+\cs_new:Npn \annotex@dim@boxlw     { \dim_use:N \l__annotex_box_line_width_dim }
+
+\cs_new:Npn \annotex@val@sidebg    { \l__annotex_sidebar_bg_tl }
+\cs_new:Npn \annotex@val@siderulec { \l__annotex_sidebar_rule_color_tl }
+\cs_new:Npn \annotex@val@effside   { \l__annotex_eff_side_tl }
+\cs_new:Npn \annotex@val@rows      { \int_use:N \l__annotex_rows_int }
+\cs_new:Npn \annotex@val@cols      { \int_use:N \l__annotex_cols_int }
+\cs_new:Npn \annotex@val@rstep     { \fp_use:N \l__annotex_row_line_step_fp }
+\cs_new:Npn \annotex@val@cstep     { \fp_use:N \l__annotex_col_line_step_fp }
+\cs_new:Npn \annotex@val@mrstep    { \fp_use:N \l__annotex_minor_row_step_fp }
+\cs_new:Npn \annotex@val@mcstep    { \fp_use:N \l__annotex_minor_col_step_fp }
+\cs_new:Npn \annotex@val@rtick     { \fp_use:N \l__annotex_row_tick_step_fp }
+\cs_new:Npn \annotex@val@ctick     { \fp_use:N \l__annotex_col_tick_step_fp }
+\cs_new:Npn \annotex@val@rlabel    { \fp_use:N \l__annotex_row_label_step_fp }
+\cs_new:Npn \annotex@val@clabel    { \fp_use:N \l__annotex_col_label_step_fp }
+\cs_new:Npn \annotex@val@edges     { \l__annotex_grid_edges_tl }
+\cs_new:Npn \annotex@val@irstep    { \fp_use:N \l__annotex_inline_row_step_fp }
+\cs_new:Npn \annotex@val@icstep    { \fp_use:N \l__annotex_inline_col_step_fp }
+\cs_new:Npn \annotex@val@irpref    { \l__annotex_inline_row_prefix_tl }
+\cs_new:Npn \annotex@val@icpref    { \l__annotex_inline_col_prefix_tl }
+\cs_new:Npn \annotex@val@gridc     { \l__annotex_grid_color_tl }
+\cs_new:Npn \annotex@val@gridfont  { \l__annotex_grid_font_tl }
+\cs_new:Npn \annotex@val@boxc      { \l__annotex_box_color_tl }
+\cs_new:Npn \annotex@val@boxfill   { \l__annotex_box_fill_tl }
+\cs_new:Npn \annotex@val@boxstyle  { \l__annotex_box_style_tl }
+\cs_new:Npn \annotex@val@conthdr   { \l__annotex_cont_header_tl }
+
+\cs_new_protected:Npn \annotex@use@pdfbox { \box_use:N \l__annotex_pdf_box }
+
+\ExplSyntaxOff
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%% 12. TikZ Vector Graphics & Note Box Rendering (Standard Catcodes)
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\makeatletter
+
+% Pure vector glowing yellow lightbulb icon (NO enclosing yellow circle!)
+% #1=x, #2=y, #3=rays_color, #4=bulb_color, #5=border_color, #6=scale, #7=rays(1/0), #8=opacity, #9=is_body(1/0)
+\newcommand{\annotex@draw@lightbulb@at}[9]{%
+  \begin{scope}[shift={(#1,#2)}, scale=#6]
+    % Optional golden light rays radiating around upper glass dome
+    \ifnum#7=1\relax
+      \draw[#3, opacity=#8, line width=0.55pt, line cap=round]
+        (90:4.7pt)  -- (90:6.3pt)
+        (52:4.6pt)  -- (52:6.1pt)
+        (128:4.6pt) -- (128:6.1pt)
+        (16:4.4pt)  -- (16:5.8pt)
+        (164:4.4pt) -- (164:5.8pt);
+    \fi
+    % Translucent glowing yellow glass bulb (multiply blend on PDF body so text stays readable)
+    \ifnum#9=1\relax
+      \begin{scope}[blend mode=multiply]%
+        \fill[#4, fill opacity=\annotex@fp@eval{min(1, 0.85*(#8))}]
+          (-1.6pt, -1.95pt)
+          .. controls (-1.6pt, -0.75pt) and (-3.35pt, -0.15pt) .. (-3.35pt, 1.45pt)
+          .. controls (-3.35pt, 3.25pt) and (-1.9pt, 4.35pt) .. (0pt, 4.35pt)
+          .. controls (1.9pt, 4.35pt) and (3.35pt, 3.25pt) .. (3.35pt, 1.45pt)
+          .. controls (3.35pt, -0.15pt) and (1.6pt, -0.75pt) .. (1.6pt, -1.95pt)
+          -- cycle;
+      \end{scope}%
+    \else
+      \fill[#4, fill opacity=#8]
+        (-1.6pt, -1.95pt)
+        .. controls (-1.6pt, -0.75pt) and (-3.35pt, -0.15pt) .. (-3.35pt, 1.45pt)
+        .. controls (-3.35pt, 3.25pt) and (-1.9pt, 4.35pt) .. (0pt, 4.35pt)
+        .. controls (1.9pt, 4.35pt) and (3.35pt, 3.25pt) .. (3.35pt, 1.45pt)
+        .. controls (3.35pt, -0.15pt) and (1.6pt, -0.75pt) .. (1.6pt, -1.95pt)
+        -- cycle;
+    \fi
+    % Crisp glass outline
+    \draw[#5, draw opacity=#8, line width=0.5pt, line join=round]
+      (-1.6pt, -1.95pt)
+      .. controls (-1.6pt, -0.75pt) and (-3.35pt, -0.15pt) .. (-3.35pt, 1.45pt)
+      .. controls (-3.35pt, 3.25pt) and (-1.9pt, 4.35pt) .. (0pt, 4.35pt)
+      .. controls (1.9pt, 4.35pt) and (3.35pt, 3.25pt) .. (3.35pt, 1.45pt)
+      .. controls (3.35pt, -0.15pt) and (1.6pt, -0.75pt) .. (1.6pt, -1.95pt)
+      -- cycle;
+    % Inner filament
+    \draw[orange!80!black, draw opacity=#8, line width=0.42pt, line cap=round, line join=round]
+      (-0.75pt, -1.75pt) -- (-0.55pt, 0.75pt) -- (0pt, 0.2pt) -- (0.55pt, 0.75pt) -- (0.75pt, -1.75pt);
+    % Metallic threaded screw base
+    \filldraw[fill=black!22, fill opacity=#8, draw=#5, draw opacity=#8, line width=0.45pt, rounded corners=0.45pt]
+      (-1.45pt, -1.95pt) rectangle (1.45pt, -3.65pt);
+    \draw[#5, draw opacity=#8, line width=0.35pt]
+      (-1.35pt, -2.55pt) -- (1.35pt, -2.55pt)
+      (-1.35pt, -3.10pt) -- (1.35pt, -3.10pt);
+    % Bottom contact tip
+    \fill[#5, fill opacity=#8]
+      (-0.75pt, -3.65pt) -- (0.75pt, -3.65pt) -- (0.4pt, -4.35pt) -- (-0.4pt, -4.35pt) -- cycle;
+  \end{scope}%
+}
+
+% Inline version of the pure yellow lightbulb (for note headers in sidebar/boxes)
+\newcommand{\annotex@inline@lightbulb}[5]{%
+  % #1=rays_color, #2=bulb_color, #3=border_color, #4=scale, #5=rays
+  \begin{tikzpicture}[baseline=-2.6pt]%
+    \annotex@draw@lightbulb@at{0pt}{0pt}{#1}{#2}{#3}{#4}{#5}{0.92}{0}%
+  \end{tikzpicture}%
+}
+
+% Render numbered marker content (handles bold & underline cleanly)
+\newcommand{\annotex@format@marker@text}[4]{%
+  % #1=font, #2=bold(1/0), #3=ul(1/0), #4=label
+  {%
+    #1%
+    \ifnum#2=1\relax\bfseries\fi
+    \ifnum#3=1\relax\underline{#4}\else#4\fi
+  }%
+}
+
+% Draw marker node at (#1, #2) for note id #3 with TikZ node name #4
+% #5 = is_body (1 = translucent overlay on PDF page body, 0 = crisp inline badge in margin)
+% #6 = extra scale factor (e.g. from auto-fit inline badge scaling)
+\newcommand{\annotex@draw@marker@for@note}[6]{%
+  \edef\atx@isnum{\annotex@prop@note{#3:numbered}}%
+  \ifnum\atx@isnum=1\relax
+    \annotex@if@note@empty{#3:m_cmd}{%
+      \edef\atx@shape{\annotex@prop@note{#3:m_shape}}%
+      \edef\atx@mcol{\annotex@prop@note{#3:m_color}}%
+      \edef\atx@mhl{\annotex@prop@note{#3:m_hl}}%
+      \edef\atx@mbdr{\annotex@prop@note{#3:m_border}}%
+      \edef\atx@mbw{\annotex@prop@note{#3:m_bw}}%
+      \edef\atx@mbold{\annotex@prop@note{#3:m_bold}}%
+      \edef\atx@mul{\annotex@prop@note{#3:m_ul}}%
+      \edef\atx@msz{\annotex@prop@note{#3:m_size}}%
+      \edef\atx@mscl{\annotex@fp@eval{(#6) * \annotex@prop@note{#3:m_scale}}}%
+      \edef\atx@mblend{\annotex@prop@note{#3:m_blend}}%
+      \ifnum#5=1\relax
+        \edef\atx@mop{\annotex@prop@note{#3:m_op}}%
+        \edef\atx@mtop{\annotex@prop@note{#3:m_top}}%
+      \else
+        \def\atx@mop{0.88}%
+        \def\atx@mtop{1.0}%
+        \def\atx@mblend{0}%
+      \fi
+      % Assemble expanded TikZ node options safely
+      \def\atx@fillopt{}%
+      \annotex@str@ifeq{\atx@mhl}{none}{}{\edef\atx@fillopt{, fill=\atx@mhl, fill opacity=\atx@mop}}%
+      \def\atx@drawopt{}%
+      \annotex@str@ifeq{\atx@mbdr}{none}{}{\edef\atx@drawopt{, draw=\atx@mbdr, draw opacity=\atx@mtop, line width=\atx@mbw}}%
+      \edef\atx@shapeopt{circle, inner sep=1pt, minimum size=\atx@msz}%
+      \annotex@str@ifeq{\atx@shape}{square}{\edef\atx@shapeopt{rectangle, inner sep=1.4pt, minimum size=\atx@msz}}{}%
+      \annotex@str@ifeq{\atx@shape}{rounded}{\edef\atx@shapeopt{rectangle, rounded corners=2pt, inner sep=1.4pt, minimum size=\atx@msz}}{}%
+      \annotex@str@ifeq{\atx@shape}{plain}{\def\atx@shapeopt{rectangle, rounded corners=1pt, inner sep=1.2pt}\def\atx@drawopt{}}{}%
+      \annotex@str@ifeq{\atx@shape}{diamond}{\edef\atx@shapeopt{rectangle, rotate=45, inner sep=1.2pt, minimum size=\atx@msz}}{}%
+      \edef\atx@baseopts{text=\atx@mcol, text opacity=\atx@mtop, scale=\atx@mscl, \atx@shapeopt\atx@fillopt\atx@drawopt}%
+      \tikzset{atx dyn marker/.style/.expanded={\atx@baseopts}}%
+      \annotex@if@note@empty{#3:m_style}{%
+        \tikzset{atx usr marker/.style={}}%
+      }{%
+        \edef\atx@usrm{\annotex@prop@note{#3:m_style}}%
+        \tikzset{atx usr marker/.style/.expanded={\atx@usrm}}%
+      }%
+      \ifnum\atx@mblend=1\relax
+        % Multiply-blend translucent fill so underlying PDF text stays razor-sharp,
+        % then draw translucent border + digit on top!
+        \begin{scope}[blend mode=multiply]%
+          \node[atx dyn marker, atx usr marker, draw=none, text opacity=0] at (#1, #2) {%
+            \annotex@str@ifeq{\atx@shape}{diamond}{%
+              \rotatebox{-45}{\annotex@format@marker@text{\annotex@prop@note{#3:m_font}}{\atx@mbold}{\atx@mul}{\annotex@prop@note{#3:label}}}%
+            }{%
+              \annotex@format@marker@text{\annotex@prop@note{#3:m_font}}{\atx@mbold}{\atx@mul}{\annotex@prop@note{#3:label}}%
+            }%
+          };%
+        \end{scope}%
+        \node[atx dyn marker, atx usr marker, fill=none] (#4) at (#1, #2) {%
+          \annotex@str@ifeq{\atx@shape}{diamond}{%
+            \rotatebox{-45}{\annotex@format@marker@text{\annotex@prop@note{#3:m_font}}{\atx@mbold}{\atx@mul}{\annotex@prop@note{#3:label}}}%
+          }{%
+            \annotex@format@marker@text{\annotex@prop@note{#3:m_font}}{\atx@mbold}{\atx@mul}{\annotex@prop@note{#3:label}}%
+          }%
+        };%
+      \else
+        \node[atx dyn marker, atx usr marker] (#4) at (#1, #2) {%
+          \annotex@str@ifeq{\atx@shape}{diamond}{%
+            \rotatebox{-45}{\annotex@format@marker@text{\annotex@prop@note{#3:m_font}}{\atx@mbold}{\atx@mul}{\annotex@prop@note{#3:label}}}%
+          }{%
+            \annotex@format@marker@text{\annotex@prop@note{#3:m_font}}{\atx@mbold}{\atx@mul}{\annotex@prop@note{#3:label}}%
+          }%
+        };%
+      \fi
+    }{%
+      \ifnum#5=1\relax
+        \node[inner sep=0pt, opacity=\annotex@prop@note{#3:m_top}] (#4) at (#1, #2) {\annotex@call@note@cmd{#3:m_cmd}{#3:label}};%
+      \else
+        \node[inner sep=0pt] (#4) at (#1, #2) {\annotex@call@note@cmd{#3:m_cmd}{#3:label}};%
+      \fi
+    }%
+  \else
+    % Unnumbered -> pure glowing yellow lightbulb icon (NO enclosing yellow circle!)
+    \annotex@if@note@empty{#3:b_cmd}{%
+      \edef\atx@bscl{\annotex@fp@eval{(#6) * \annotex@prop@note{#3:b_scale}}}%
+      \ifnum#5=1\relax
+        \edef\atx@bop{\annotex@prop@note{#3:b_op}}%
+      \else
+        \def\atx@bop{0.92}%
+      \fi
+      \annotex@draw@lightbulb@at{#1}{#2}%
+        {\annotex@prop@note{#3:b_hl}}%
+        {\annotex@prop@note{#3:b_color}}%
+        {\annotex@prop@note{#3:b_border}}%
+        {\atx@bscl}%
+        {\annotex@prop@note{#3:b_rays}}%
+        {\atx@bop}%
+        {#5}%
+      \coordinate (#4) at (#1, #2);%
+    }{%
+      \node[inner sep=0pt] (#4) at (#1, #2) {\annotex@call@note@cmd@zero{#3:b_cmd}};%
+    }%
+  \fi
+}
+
+% Inline badge rendered inside the sidebar / annotation box for note #1 (#2 = badge scale)
+\newcommand{\annotex@inline@badge}[2]{%
+  \edef\atx@nbadge{\annotex@prop@note{#1:n_badge}}%
+  \edef\atx@isnum{\annotex@prop@note{#1:numbered}}%
+  \annotex@str@ifeq{\atx@nbadge}{none}{}{%
+    \annotex@str@ifeq{\atx@nbadge}{bullet}{%
+      {\color{\annotex@prop@note{#1:n_accent}}$\bullet$}\hspace{0.35em}%
+    }{%
+      \ifnum\atx@isnum=1\relax
+        \annotex@str@ifeq{\atx@nbadge}{bulb}{%
+          \annotex@inline@lightbulb
+            {\annotex@prop@note{#1:b_hl}}%
+            {\annotex@prop@note{#1:b_color}}%
+            {\annotex@prop@note{#1:b_border}}%
+            {\annotex@fp@eval{0.82 * (#2) * \annotex@prop@note{#1:b_scale}}}%
+            {\annotex@prop@note{#1:b_rays}}%
+          \hspace{0.3em}%
+        }{%
+          \begin{tikzpicture}[baseline=(atx-ib-#1.base)]%
+            \annotex@draw@marker@for@note{0pt}{0pt}{#1}{atx-ib-#1}{0}{#2}%
+          \end{tikzpicture}\hspace{0.3em}%
+        }%
+      \else
+        % Unnumbered note -> inline pure yellow lightbulb icon
+        \annotex@if@note@empty{#1:b_cmd}{%
+          \annotex@inline@lightbulb
+            {\annotex@prop@note{#1:b_hl}}%
+            {\annotex@prop@note{#1:b_color}}%
+            {\annotex@prop@note{#1:b_border}}%
+            {\annotex@fp@eval{0.82 * (#2) * \annotex@prop@note{#1:b_scale}}}%
+            {\annotex@prop@note{#1:b_rays}}%
+        }{%
+          \annotex@call@note@cmd@zero{#1:b_cmd}%
+        }\hspace{0.3em}%
+      \fi
+    }%
+  }%
+}
+
+% Typeset a single note (#1=id, #2=width, #3=font_scale, #4=is_numbered, #5=label)
+\newcommand{\annotex@typeset@single@note}[5]{%
+  \edef\atx@nstyle{\annotex@prop@note{#1:n_style}}%
+  \edef\atx@nalign{\annotex@prop@note{#1:n_align}}%
+  \edef\atx@ncol{\annotex@prop@note{#1:n_color}}%
+  \edef\atx@nacc{\annotex@prop@note{#1:n_accent}}%
+  \edef\atx@nbg{\annotex@prop@note{#1:n_bg}}%
+  \edef\atx@efsize{\annotex@fp@eval{round(max(3.5, (#3) * \annotex@prop@note{#1:n_fsize}), 2)}}%
+  \edef\atx@elead{\annotex@fp@eval{round(\atx@efsize * \annotex@prop@note{#1:n_lspread}, 2)}}%
+  \edef\atx@eparskip{\annotex@fp@eval{round(max(1.2, 3.0 * (#3)), 2)}}%
+  \edef\atx@ebscale{\annotex@fp@eval{round(max(0.60, sqrt(#3)), 3)}}%
+  \def\atx@inner@body{%
+    \annotex@prop@note{#1:n_font}%
+    \fontsize{\atx@efsize pt}{\atx@elead pt}\selectfont
+    \color{\atx@ncol}%
+    \annotex@str@ifeq{\atx@nalign}{ragged}{\raggedright}{}%
+    \emergencystretch=1.8em\relax
+    \tolerance=3000\relax
+    \hbadness=10000\relax
+    \setlength{\parskip}{\atx@eparskip pt}%
+    \setlength{\parindent}{0pt}%
+    \leavevmode\annotex@inline@badge{#1}{\atx@ebscale}\ignorespaces
+    \annotex@prop@note{#1:body}%
+  }%
+  \annotex@str@ifeq{\atx@nstyle}{card}{%
+    \colorlet{atx@card@acc}{\atx@nacc}%
+    \edef\atx@cpad{\annotex@fp@eval{round(max(2.2, 4.0 * (#3)), 2)}}%
+    \begin{tikzpicture}%
+      \node[
+        inner sep=\atx@cpad pt,
+        rounded corners=2.5pt,
+        fill=\atx@nbg,
+        draw=atx@card@acc!55,
+        line width=0.45pt,
+        anchor=north west,
+        text width=\dimexpr #2 - 2\dimexpr\atx@cpad pt\relax - 0.9pt\relax
+      ] {%
+        \begin{minipage}[t]{\dimexpr #2 - 2\dimexpr\atx@cpad pt\relax - 0.9pt\relax}%
+          \atx@inner@body
+        \end{minipage}%
+      };%
+    \end{tikzpicture}%
+  }{%
+    \annotex@str@ifeq{\atx@nstyle}{leftbar}{%
+      \begin{tikzpicture}%
+        \node[
+          inner sep=0pt,
+          anchor=north west
+        ] (atx-lb-#1) {%
+          \hspace{5.5pt}%
+          \begin{minipage}[t]{\dimexpr #2 - 5.5pt\relax}%
+            \atx@inner@body
+          \end{minipage}%
+        };%
+        \draw[\atx@nacc, line width=1.6pt, line cap=round]
+          ([xshift=1.2pt, yshift=-1pt]atx-lb-#1.north west)
+          -- ([xshift=1.2pt, yshift=1pt]atx-lb-#1.south west);%
+      \end{tikzpicture}%
+    }{%
+      % plain style (default)
+      \begin{minipage}[t]{#2}%
+        \atx@inner@body
+      \end{minipage}%
+    }%
+  }%
+}
+
+% Render one Lua highlight rectangle (u0, v0, u1, v1 in [0,1] top-left coords)
+\newcommand{\annotexLuaHlRect}[4]{%
+  \pgfmathsetmacro{\atx@rxA}{\atx@pdfx@pt + (#1)*\atx@pdfw@pt - \atx@hl@padx}%
+  \pgfmathsetmacro{\atx@rxB}{\atx@pdfx@pt + (#3)*\atx@pdfw@pt + \atx@hl@padx}%
+  \pgfmathsetmacro{\atx@ryT}{(1.0 - (#2))*\atx@pdfh@pt + \atx@hl@pady}%
+  \pgfmathsetmacro{\atx@ryB}{(1.0 - (#4))*\atx@pdfh@pt - \atx@hl@pady}%
+  \annotex@str@ifeq{\atx@hl@style}{underline}{%
+    \draw[\atx@hl@col, opacity=\atx@hl@op, line width=1.3pt, line cap=round]
+      (\atx@rxA pt, \atx@ryB pt) -- (\atx@rxB pt, \atx@ryB pt);%
+  }{%
+    \annotex@str@ifeq{\atx@hl@style}{strike}{%
+      \pgfmathsetmacro{\atx@ryM}{0.5*(\atx@ryT + \atx@ryB)}%
+      \draw[\atx@hl@col, opacity=\atx@hl@op, line width=1.1pt, line cap=round]
+        (\atx@rxA pt, \atx@ryM pt) -- (\atx@rxB pt, \atx@ryM pt);%
+    }{%
+      % box (default yellow highlight)
+      \ifnum\atx@hl@blend=1\relax
+        \begin{scope}[blend mode=multiply]%
+          \fill[\atx@hl@col, fill opacity=\atx@hl@op, rounded corners=\atx@hl@rad]
+            (\atx@rxA pt, \atx@ryB pt) rectangle (\atx@rxB pt, \atx@ryT pt);%
+        \end{scope}%
+      \else
+        \fill[\atx@hl@col, fill opacity=\atx@hl@op, rounded corners=\atx@hl@rad]
+          (\atx@rxA pt, \atx@ryB pt) rectangle (\atx@rxB pt, \atx@ryT pt);%
+      \fi
+    }%
+  }%
+}
+
+\newcommand{\annotex@draw@hl@entry}[8]{%
+  % #1=rects_tokens, #2=color, #3=opacity, #4=blend(1/0), #5=style, #6=radius, #7=pad_x, #8=pad_y
+  \def\atx@hl@col{#2}%
+  \def\atx@hl@op{#3}%
+  \def\atx@hl@blend{#4}%
+  \def\atx@hl@style{#5}%
+  \def\atx@hl@rad{#6}%
+  \pgfmathsetmacro{\atx@hl@padx}{#7}%
+  \pgfmathsetmacro{\atx@hl@pady}{#8}%
+  #1%
+}
+
+\newcommand{\annotex@draw@rect@entry}[7]{%
+  % #1=v1, #2=u1, #3=v2, #4=u2, #5=color, #6=opacity, #7=radius
+  \colorlet{atx@rect@c}{#5}%
+  \pgfmathsetmacro{\atx@rxA}{\atx@pdfx@pt + (#2)*\atx@pdfw@pt}%
+  \pgfmathsetmacro{\atx@rxB}{\atx@pdfx@pt + (#4)*\atx@pdfw@pt}%
+  \pgfmathsetmacro{\atx@ryT}{(1.0 - (#1))*\atx@pdfh@pt}%
+  \pgfmathsetmacro{\atx@ryB}{(1.0 - (#3))*\atx@pdfh@pt}%
+  \filldraw[
+    fill=atx@rect@c, fill opacity=\annotex@fp@eval{0.55*(#6)},
+    draw=atx@rect@c!85!black, draw opacity=\annotex@fp@eval{min(1, 1.4*(#6))},
+    line width=0.6pt, rounded corners=#7
+  ] (\atx@rxA pt, \atx@ryB pt) rectangle (\atx@rxB pt, \atx@ryT pt);%
+}
+
+% Draw semi-transparent coordinate positioning grid on the original PDF region
+\newcommand{\annotex@draw@grid}[1]{%
+  % #1 = effective grid opacity
+  \edef\atx@gcol{\annotex@val@gridc}%
+  \colorlet{atx@grid@c}{\atx@gcol}%
+  \edef\atx@rows{\annotex@val@rows}%
+  \edef\atx@cols{\annotex@val@cols}%
+  \edef\atx@rstep{\annotex@val@rstep}%
+  \edef\atx@cstep{\annotex@val@cstep}%
+  \edef\atx@edges{\annotex@val@edges}%
+
+  \begin{scope}[transparency group, opacity=#1]%
+    % Subtle border around the original PDF coordinate region
+    \draw[\atx@gcol, line width=\annotex@dim@gridlw]
+      (\atx@pdfx@pt pt, 0pt) rectangle (\annotex@fp@eval{\atx@pdfx@pt + \atx@pdfw@pt} pt, \atx@pdfh@pt pt);
+
+    % Optional minor grid lines
+    \annotex@if@minor@grid{%
+      \annotex@fp@loop{\annotex@val@mrstep}{\annotex@val@mrstep}{\atx@rows}{\annotex@draw@minor@hline}%
+      \annotex@fp@loop{\annotex@val@mcstep}{\annotex@val@mcstep}{\atx@cols}{\annotex@draw@minor@vline}%
+    }{}%
+
+    % Major horizontal lines + periodic inline row numbers
+    \annotex@fp@loop{\atx@rstep}{\atx@rstep}{\atx@rows}{\annotex@draw@major@hline}%
+
+    % Major vertical lines + periodic inline column numbers
+    \annotex@fp@loop{\atx@cstep}{\atx@cstep}{\atx@cols}{\annotex@draw@major@vline}%
+
+    % Edge ticks & dense row/column labels
+    \def\atx@do@top{0}\def\atx@do@bot{0}\def\atx@do@left{0}\def\atx@do@right{0}%
+    \annotex@str@ifeq{\atx@edges}{tl}{\def\atx@do@top{1}\def\atx@do@left{1}}{}%
+    \annotex@str@ifeq{\atx@edges}{tr}{\def\atx@do@top{1}\def\atx@do@right{1}}{}%
+    \annotex@str@ifeq{\atx@edges}{bl}{\def\atx@do@bot{1}\def\atx@do@left{1}}{}%
+    \annotex@str@ifeq{\atx@edges}{br}{\def\atx@do@bot{1}\def\atx@do@right{1}}{}%
+    \annotex@str@ifeq{\atx@edges}{all}{\def\atx@do@top{1}\def\atx@do@bot{1}\def\atx@do@left{1}\def\atx@do@right{1}}{}%
+
+    \ifnum\atx@do@top=1\relax
+      \annotex@fp@loop{\annotex@val@ctick}{\annotex@val@ctick}{\atx@cols}{\annotex@draw@top@tick}%
+      \annotex@fp@loop{\annotex@val@clabel}{\annotex@val@clabel}{\atx@cols}{\annotex@draw@top@label}%
+    \fi
+    \ifnum\atx@do@bot=1\relax
+      \annotex@fp@loop{\annotex@val@ctick}{\annotex@val@ctick}{\atx@cols}{\annotex@draw@bot@tick}%
+      \annotex@fp@loop{\annotex@val@clabel}{\annotex@val@clabel}{\atx@cols}{\annotex@draw@bot@label}%
+    \fi
+    \ifnum\atx@do@left=1\relax
+      \annotex@fp@loop{\annotex@val@rtick}{\annotex@val@rtick}{\atx@rows}{\annotex@draw@left@tick}%
+      \annotex@fp@loop{\annotex@val@rlabel}{\annotex@val@rlabel}{\atx@rows}{\annotex@draw@left@label}%
+    \fi
+    \ifnum\atx@do@right=1\relax
+      \annotex@fp@loop{\annotex@val@rtick}{\annotex@val@rtick}{\atx@rows}{\annotex@draw@right@tick}%
+      \annotex@fp@loop{\annotex@val@rlabel}{\annotex@val@rlabel}{\atx@rows}{\annotex@draw@right@label}%
+    \fi
+
+    % Tiny axis legend in top-left corner
+    \node[\atx@gcol, anchor=north west, inner sep=1.2pt, font=\annotex@val@gridfont\bfseries]
+      at (\atx@pdfx@pt pt, \atx@pdfh@pt pt) {R\textbackslash C};%
+  \end{scope}%
+}
+
+\newcommand{\annotex@draw@minor@hline}[1]{%
+  \edef\atx@gy{\annotex@fp@eval{(1 - (#1)/\atx@rows)*\atx@pdfh@pt}}%
+  \draw[atx@grid@c!55, line width=0.2pt, densely dotted]
+    (\atx@pdfx@pt pt, \atx@gy pt) -- (\annotex@fp@eval{\atx@pdfx@pt + \atx@pdfw@pt} pt, \atx@gy pt);%
+}
+
+\newcommand{\annotex@draw@minor@vline}[1]{%
+  \edef\atx@gx{\annotex@fp@eval{\atx@pdfx@pt + ((#1)/\atx@cols)*\atx@pdfw@pt}}%
+  \draw[atx@grid@c!55, line width=0.2pt, densely dotted]
+    (\atx@gx pt, 0pt) -- (\atx@gx pt, \atx@pdfh@pt pt);%
+}
+
+\newcommand{\annotex@draw@major@hline}[1]{%
+  \edef\atx@cur@r{#1}%
+  \edef\atx@gy{\annotex@fp@eval{(1 - (#1)/\atx@rows)*\atx@pdfh@pt}}%
+  \draw[\atx@gcol, line width=\annotex@dim@gridlw]
+    (\atx@pdfx@pt pt, \atx@gy pt) -- (\annotex@fp@eval{\atx@pdfx@pt + \atx@pdfw@pt} pt, \atx@gy pt);%
+  \annotex@if@inline@labels{%
+    \edef\atx@icstart{\annotex@fp@eval{0.5 * min(\atx@cstep, \annotex@val@icstep)}}%
+    \annotex@fp@loopB{\atx@icstart}{\annotex@val@icstep}{\atx@cols}{\annotex@draw@inline@rlabel}%
+  }{}%
+}
+
+\newcommand{\annotex@draw@inline@rlabel}[1]{%
+  \edef\atx@ix{\annotex@fp@eval{\atx@pdfx@pt + ((#1)/\atx@cols)*\atx@pdfw@pt}}%
+  \node[\atx@gcol, anchor=south, inner sep=0.6pt, font=\annotex@val@gridfont]
+    at (\atx@ix pt, \atx@gy pt) {\annotex@val@irpref\atx@cur@r};%
+}
+
+\newcommand{\annotex@draw@major@vline}[1]{%
+  \edef\atx@cur@c{#1}%
+  \edef\atx@gx{\annotex@fp@eval{\atx@pdfx@pt + ((#1)/\atx@cols)*\atx@pdfw@pt}}%
+  \draw[\atx@gcol, line width=\annotex@dim@gridlw]
+    (\atx@gx pt, 0pt) -- (\atx@gx pt, \atx@pdfh@pt pt);%
+  \annotex@if@inline@labels{%
+    \edef\atx@irstart{\annotex@fp@eval{0.5 * min(\atx@rstep, \annotex@val@irstep)}}%
+    \annotex@fp@loopB{\atx@irstart}{\annotex@val@irstep}{\atx@rows}{\annotex@draw@inline@clabel}%
+  }{}%
+}
+
+\newcommand{\annotex@draw@inline@clabel}[1]{%
+  \edef\atx@iy{\annotex@fp@eval{(1 - (#1)/\atx@rows)*\atx@pdfh@pt}}%
+  \node[\atx@gcol, anchor=west, inner sep=0.8pt, font=\annotex@val@gridfont]
+    at (\atx@gx pt, \atx@iy pt) {\annotex@val@icpref\atx@cur@c};%
+}
+
+\newcommand{\annotex@draw@top@tick}[1]{%
+  \edef\atx@tx{\annotex@fp@eval{\atx@pdfx@pt + ((#1)/\atx@cols)*\atx@pdfw@pt}}%
+  \draw[\atx@gcol, line width=0.25pt] (\atx@tx pt, \atx@pdfh@pt pt) -- (\atx@tx pt, \annotex@fp@eval{\atx@pdfh@pt - 2.6} pt);%
+}
+
+\newcommand{\annotex@draw@top@label}[1]{%
+  \edef\atx@tx{\annotex@fp@eval{\atx@pdfx@pt + ((#1)/\atx@cols)*\atx@pdfw@pt}}%
+  \draw[\atx@gcol, line width=0.38pt] (\atx@tx pt, \atx@pdfh@pt pt) -- (\atx@tx pt, \annotex@fp@eval{\atx@pdfh@pt - 4.4} pt);%
+  \node[\atx@gcol, anchor=north, inner sep=0.4pt, font=\annotex@val@gridfont]
+    at (\atx@tx pt, \annotex@fp@eval{\atx@pdfh@pt - 4.5} pt) {#1};%
+}
+
+\newcommand{\annotex@draw@bot@tick}[1]{%
+  \edef\atx@tx{\annotex@fp@eval{\atx@pdfx@pt + ((#1)/\atx@cols)*\atx@pdfw@pt}}%
+  \draw[\atx@gcol, line width=0.25pt] (\atx@tx pt, 0pt) -- (\atx@tx pt, 2.6pt);%
+}
+
+\newcommand{\annotex@draw@bot@label}[1]{%
+  \edef\atx@tx{\annotex@fp@eval{\atx@pdfx@pt + ((#1)/\atx@cols)*\atx@pdfw@pt}}%
+  \draw[\atx@gcol, line width=0.38pt] (\atx@tx pt, 0pt) -- (\atx@tx pt, 4.4pt);%
+  \node[\atx@gcol, anchor=south, inner sep=0.4pt, font=\annotex@val@gridfont]
+    at (\atx@tx pt, 4.5pt) {#1};%
+}
+
+\newcommand{\annotex@draw@left@tick}[1]{%
+  \edef\atx@ty{\annotex@fp@eval{(1 - (#1)/\atx@rows)*\atx@pdfh@pt}}%
+  \draw[\atx@gcol, line width=0.25pt] (\atx@pdfx@pt pt, \atx@ty pt) -- (\annotex@fp@eval{\atx@pdfx@pt + 2.6} pt, \atx@ty pt);%
+}
+
+\newcommand{\annotex@draw@left@label}[1]{%
+  \edef\atx@ty{\annotex@fp@eval{(1 - (#1)/\atx@rows)*\atx@pdfh@pt}}%
+  \draw[\atx@gcol, line width=0.38pt] (\atx@pdfx@pt pt, \atx@ty pt) -- (\annotex@fp@eval{\atx@pdfx@pt + 4.4} pt, \atx@ty pt);%
+  \node[\atx@gcol, anchor=west, inner sep=0.5pt, font=\annotex@val@gridfont]
+    at (\annotex@fp@eval{\atx@pdfx@pt + 4.6} pt, \atx@ty pt) {#1};%
+}
+
+\newcommand{\annotex@draw@right@tick}[1]{%
+  \edef\atx@ty{\annotex@fp@eval{(1 - (#1)/\atx@rows)*\atx@pdfh@pt}}%
+  \edef\atx@rx{\annotex@fp@eval{\atx@pdfx@pt + \atx@pdfw@pt}}%
+  \draw[\atx@gcol, line width=0.25pt] (\atx@rx pt, \atx@ty pt) -- (\annotex@fp@eval{\atx@rx - 2.6} pt, \atx@ty pt);%
+}
+
+\newcommand{\annotex@draw@right@label}[1]{%
+  \edef\atx@ty{\annotex@fp@eval{(1 - (#1)/\atx@rows)*\atx@pdfh@pt}}%
+  \edef\atx@rx{\annotex@fp@eval{\atx@pdfx@pt + \atx@pdfw@pt}}%
+  \draw[\atx@gcol, line width=0.38pt] (\atx@rx pt, \atx@ty pt) -- (\annotex@fp@eval{\atx@rx - 4.4} pt, \atx@ty pt);%
+  \node[\atx@gcol, anchor=east, inner sep=0.5pt, font=\annotex@val@gridfont]
+    at (\annotex@fp@eval{\atx@rx - 4.6} pt, \atx@ty pt) {#1};%
+}
+
+% Draw frame around one in-page annotation region (when sidebar=false)
+\newcommand{\annotex@draw@boxframe}[2]{%
+  % #1 = container index, #2 = box opacity
+  \edef\atx@rA{\annotex@prop@cont{#1:r1}}%
+  \edef\atx@rB{\annotex@prop@cont{#1:r2}}%
+  \edef\atx@cA{\annotex@prop@cont{#1:c1}}%
+  \edef\atx@cB{\annotex@prop@cont{#1:c2}}%
+  \edef\atx@bxA{\annotex@fp@eval{\atx@pdfx@pt + (\atx@cA/\annotex@val@cols)*\atx@pdfw@pt}}%
+  \edef\atx@bxB{\annotex@fp@eval{\atx@pdfx@pt + (\atx@cB/\annotex@val@cols)*\atx@pdfw@pt}}%
+  \edef\atx@byT{\annotex@fp@eval{(1 - \atx@rA/\annotex@val@rows)*\atx@pdfh@pt}}%
+  \edef\atx@byB{\annotex@fp@eval{(1 - \atx@rB/\annotex@val@rows)*\atx@pdfh@pt}}%
+  \edef\atx@bcol{\annotex@val@boxc}%
+  \edef\atx@bfill{\annotex@val@boxfill}%
+  \edef\atx@bstyle{\annotex@val@boxstyle}%
+  \annotex@str@ifeq{\atx@bfill}{none}{}{%
+    \fill[\atx@bfill, fill opacity=\annotex@fp@eval{0.35*(#2)}]
+      (\atx@bxA pt, \atx@byB pt) rectangle (\atx@bxB pt, \atx@byT pt);%
+  }%
+  \tikzset{atx dyn box/.style/.expanded={\atx@bstyle}}%
+  \draw[\atx@bcol, draw opacity=#2, line width=\annotex@dim@boxlw, atx dyn box]
+    (\atx@bxA pt, \atx@byB pt) rectangle (\atx@bxB pt, \atx@byT pt);%
+  \annotex@if@box@label{%
+    \node[\atx@bcol, opacity=\annotex@fp@eval{min(1, 1.3*(#2))},
+          anchor=south west, inner sep=1.2pt, font=\annotex@val@gridfont\bfseries]
+      at (\atx@bxA pt, \atx@byT pt) {%
+        \annotex@if@cont@empty{#1:label}{Area #1}{\annotex@prop@cont{#1:label}}%
+      };%
+  }{}%
+}
+
+% Draw body marker (and optional connector) for note #1
+\newcommand{\annotex@draw@note@marker@and@conn}[1]{%
+  \edef\atx@kind{\annotex@prop@note{#1:kind}}%
+  \annotex@str@ifeq{\atx@kind}{memo}{}{%
+    % Compute body marker center (mx, my)
+    \edef\atx@u{\annotex@prop@note{#1:u}}%
+    \edef\atx@v{\annotex@prop@note{#1:v}}%
+    \pgfmathsetmacro{\atx@mx}{\atx@pdfx@pt + (\atx@u)*\atx@pdfw@pt + \annotex@prop@note{#1:off_x}}%
+    \pgfmathsetmacro{\atx@my}{(1.0 - (\atx@v))*\atx@pdfh@pt + \annotex@prop@note{#1:off_y}}%
+    % Clamp slightly inside PDF region so edge markers never clip
+    \pgfmathsetmacro{\atx@mx}{max(\atx@pdfx@pt + 4, min(\atx@pdfx@pt + \atx@pdfw@pt - 4, \atx@mx))}%
+    \pgfmathsetmacro{\atx@my}{max(4, min(\atx@pdfh@pt - 4, \atx@my))}%
+
+    % Optional connector from body marker to placed note box (only if note is visible inside container)
+    \edef\atx@do@conn{\annotex@prop@note{#1:conn}}%
+    \edef\atx@placed{\annotex@prop@note{#1:placed}}%
+    \ifnum\atx@do@conn=1\relax
+      \annotex@str@ifeq{\atx@placed}{1}{%
+        \edef\atx@cid{\annotex@prop@note{#1:placed_cont}}%
+        \edef\atx@py{\annotex@prop@note{#1:placed_y}}%
+        \edef\atx@cymax{\annotex@prop@cont{\atx@cid:ymax}}%
+        \ifdim\atx@py pt<\atx@cymax pt\relax
+          \pgfmathsetmacro{\atx@nxL}{\annotex@prop@cont{\atx@cid:x}}%
+          \pgfmathsetmacro{\atx@nw}{\annotex@prop@cont{\atx@cid:w}}%
+          \pgfmathsetmacro{\atx@nxR}{\atx@nxL + \atx@nw}%
+          \pgfmathsetmacro{\atx@ny}{\atx@toth@pt - \atx@py - 5}%
+          % Connect to whichever side of the note box faces the marker
+          \pgfmathsetmacro{\atx@nxT}{(\atx@mx < \atx@nxL) ? (\atx@nxL - 2) : ((\atx@mx > \atx@nxR) ? (\atx@nxR + 2) : \atx@nxL)}%
+          \pgfmathsetmacro{\atx@elbowX}{(\atx@mx < \atx@nxL) ? (\atx@nxL - 7) : (\atx@nxR + 7)}%
+          \edef\atx@cstyle{\annotex@prop@note{#1:conn_style}}%
+          \tikzset{atx dyn conn/.style/.expanded={\atx@cstyle}}%
+          \draw[
+            \annotex@prop@note{#1:conn_color},
+            opacity=\annotex@prop@note{#1:conn_op},
+            line width=\annotex@prop@note{#1:conn_w},
+            atx dyn conn
+          ] (\atx@mx pt, \atx@my pt) -- (\atx@elbowX pt, \atx@my pt) -- (\atx@elbowX pt, \atx@ny pt) -- (\atx@nxT pt, \atx@ny pt);%
+        \fi
+      }{}%
+    \fi
+
+    % Draw the translucent body marker on top of the connector (is_body=1, scale=1.0)
+    \annotex@draw@marker@for@note{\atx@mx pt}{\atx@my pt}{#1}{atx-m-#1}{1}{1.0}%
+  }%
+}
+
+% Place rendered note box #1 if it belongs to container \atx@clip@cid
+\newcommand{\annotex@place@note@box@in@cont}[1]{%
+  \edef\atx@placed{\annotex@prop@note{#1:placed}}%
+  \annotex@str@ifeq{\atx@placed}{1}{%
+    \edef\atx@cid{\annotex@prop@note{#1:placed_cont}}%
+    \annotex@str@ifeq{\atx@cid}{\atx@clip@cid}{%
+      \edef\atx@nx{\annotex@prop@cont{\atx@cid:x}}%
+      \edef\atx@ny{\annotex@fp@eval{\atx@toth@pt - \annotex@prop@note{#1:placed_y}}}%
+      \node[anchor=north west, inner sep=0pt] at (\atx@nx, \atx@ny pt) {%
+        \annotex@use@notebox{#1}%
+      };%
+    }{}%
+  }{}%
+}
+
+% Clip and render all notes belonging to container #1 strictly inside its bounds
+\newcommand{\annotex@render@clipped@cont}[1]{%
+  \edef\atx@clip@cid{#1}%
+  \pgfmathsetmacro{\atx@clX}{\annotex@prop@cont{#1:x} - 0.8}%
+  \pgfmathsetmacro{\atx@clW}{\annotex@prop@cont{#1:w} + 1.6}%
+  \pgfmathsetmacro{\atx@clYT}{\atx@toth@pt - \annotex@prop@cont{#1:ymin} + 0.8}%
+  \pgfmathsetmacro{\atx@clYB}{\atx@toth@pt - \annotex@prop@cont{#1:ymax} - 0.8}%
+  \begin{scope}%
+    \clip (\atx@clX pt, \atx@clYB pt) rectangle (\annotex@fp@eval{\atx@clX + \atx@clW} pt, \atx@clYT pt);%
+    \annotex@step@notes{\annotex@place@note@box@in@cont}%
+  \end{scope}%
+}
+
+% Master page canvas builder
+% #1 = grid_opacity_eff, #2 = box_opacity_eff, #3 = draw_box_frame(1/0)
+\newcommand{\annotex@build@page@canvas}[3]{%
+  \pgfmathsetmacro{\atx@pdfw@pt}{\annotex@dim@pdfw}%
+  \pgfmathsetmacro{\atx@pdfh@pt}{\annotex@dim@pdfh}%
+  \pgfmathsetmacro{\atx@pdfx@pt}{\annotex@dim@pdfx}%
+  \pgfmathsetmacro{\atx@sidew@pt}{\annotex@dim@sidew}%
+  \pgfmathsetmacro{\atx@sidex@pt}{\annotex@dim@sidex}%
+  \pgfmathsetmacro{\atx@totw@pt}{\annotex@dim@totw}%
+  \pgfmathsetmacro{\atx@toth@pt}{\annotex@dim@toth}%
+  \begin{tikzpicture}[x=1pt, y=1pt]
+    % Exact full-bleed bounding box
+    \useasboundingbox (0pt, 0pt) rectangle (\atx@totw@pt pt, \atx@toth@pt pt);
+
+    % Layer 1a: Optional sidebar background
+    \annotex@if@sidebar{%
+      \edef\atx@sbg{\annotex@val@sidebg}%
+      \annotex@str@ifeq{\atx@sbg}{none}{}{%
+        \fill[\atx@sbg] (\atx@sidex@pt pt, 0pt) rectangle (\annotex@fp@eval{\atx@sidex@pt + \atx@sidew@pt} pt, \atx@toth@pt pt);%
+      }%
+    }{}%
+
+    % Layer 1b: Original PDF page
+    \node[anchor=south west, inner sep=0pt] at (\atx@pdfx@pt pt, 0pt) {\annotex@use@pdfbox};
+
+    % Layer 2: Vector-PDF sentence highlights and manual highlight boxes
+    \annotex@map@hl{\annotex@draw@hl@entry}%
+    \annotex@map@rect{\annotex@draw@rect@entry}%
+
+    % Layer 3a: Semi-transparent positioning coordinate grid
+    \annotex@if@grid{%
+      \annotex@draw@grid{#1}%
+    }{}%
+
+    % Layer 3b: In-page annotation region frames (when sidebar=false)
+    \ifnum#3=1\relax
+      \annotex@step@conts{\annotex@draw@boxframe@wrap{#2}}%
+    \fi
+
+    % Layer 3c: Optional sidebar divider rule
+    \annotex@if@sidebar{%
+      \annotex@if@sidebar@rule{%
+        \annotex@str@ifeq{\annotex@val@effside}{left}{%
+          \draw[\annotex@val@siderulec, line width=\annotex@dim@siderulew]
+            (\atx@sidew@pt pt, 0pt) -- (\atx@sidew@pt pt, \atx@toth@pt pt);%
+        }{%
+          \draw[\annotex@val@siderulec, line width=\annotex@dim@siderulew]
+            (\atx@pdfw@pt pt, 0pt) -- (\atx@pdfw@pt pt, \atx@toth@pt pt);%
+        }%
+      }{}%
+    }{}%
+
+    % Layer 4 & 5: Connectors and translucent body markers
+    \annotex@step@notes{\annotex@draw@note@marker@and@conn}%
+
+    % Layer 6: Placed margin / in-page notes, strictly clipped inside each container!
+    \annotex@step@conts{\annotex@render@clipped@cont}%
+  \end{tikzpicture}%
+}
+
+\newcommand{\annotex@draw@boxframe@wrap}[2]{%
+  \annotex@draw@boxframe{#2}{#1}%
+}
+
+\makeatother
+\endinput
+%% End of file `annotex.sty'.

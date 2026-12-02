@@ -1,0 +1,58 @@
+% demo-book-boxes.tex -- Demonstrates sidebar=false with user-defined in-page
+% annotation regions and book=true (odd/even page horizontal mirroring!).
+\documentclass{article}
+\usepackage{annotex}
+
+\annotexsetup{
+  sidebar   = false,
+  book      = true,
+  grid      = true,
+  opacity   = 0.30,
+  box-frame = true,
+  box-color = orange!80!black,
+  box-style = dashed,
+  box-pad   = 5pt,
+  note-font-size = 7.2pt,
+  note-style = leftbar,
+  connector = true,
+}
+
+% Define annotation box for ODD (recto) pages in the wide right margin:
+% rows 8..92, cols 70..96. On EVEN (verso) pages, `book=true` mirrors this
+% automatically to cols 4..30!
+\annotexarea[label={Outer Margin}]{8}{70}{92}{96}
+
+\begin{document}
+\annotexload[pages=3-4]{sample-source.pdf}
+
+%% Page 3 (Odd / Recto): Box appears in right outer margin (cols 70..96)
+\begin{annotexpage}{3}
+  \atxquote{Every locally compact Hausdorff topological group}{%
+    Existence and uniqueness of Haar measure up to a positive constant.%
+  }
+  \atxquote{complete orthogonal basis of}{%
+    Peter--Weyl generalizes classical Fourier series to arbitrary compact
+    topological groups.%
+  }
+  \atxnote{44.5}{64.0}{%
+    Notice the orange dashed box marks the user-defined annotation area inside
+    the wide right margin on this odd (recto) page.%
+  }
+\end{annotexpage}
+
+%% Page 4 (Even / Verso): `book=true` mirrors box automatically to cols 4..30!
+\begin{annotexpage}{4}
+  \atxquote{becomes a Banach algebra, commutative if and only if}{%
+    Group convolution is commutative precisely when $G$ is abelian.%
+  }
+  \atxquote{inequivalent irreducible unitary representations}{%
+    Orthogonality of irreducible characters follows directly from Schur's
+    lemma.%
+  }
+  \atxnote{46.0}{35.5}{%
+    With \texttt{book=true}, the annotation region automatically reflects to the
+    left outer margin on even (verso) pages---no separate coordinates needed!%
+  }
+\end{annotexpage}
+
+\end{document}
