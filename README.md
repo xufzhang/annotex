@@ -5,7 +5,8 @@
 - **Version:** 1.0.0
 - **Date:** 2026-12-02
 - **License:** LaTeX Project Public License (LPPL) version 1.3c or later
-- **Maintainer:** Xufeng Zhang (`zhang.xufeng@foxmail.com`)
+- **Maintainer:** Xufeng Zhang
+- **Issue Report:** issues@annotex.org
 
 ---
 
@@ -118,7 +119,7 @@ If installing manually into your local `TEXMFHOME` tree:
 
 ## License
 
-Copyright (c) 2026 Xufeng Zhang (`zhang.xufeng@foxmail.com`).
+Copyright (c) 2026 Xufeng Zhang.
 
 This work may be distributed and/or modified under the conditions of the
 **LaTeX Project Public License (LPPL)**, either version 1.3c of this license
