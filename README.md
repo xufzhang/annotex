@@ -7,6 +7,7 @@
 - **License:** LaTeX Project Public License (LPPL) version 1.3c or later
 - **Maintainer:** Xufeng Zhang
 - **Issue Report:** issues@annotex.org
+- **Project Website:** annotex.org
 
 ---
 
