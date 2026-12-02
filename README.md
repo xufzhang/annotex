@@ -90,8 +90,7 @@
 
 - `annotex.sty` — Main LaTeX3/TikZ package file
 - `annotex.lua` — Pure-Lua vector-PDF parser and sentence bounding-box locator (for LuaLaTeX)
-- `annotex-doc.tex` / `annotex-doc.pdf` — English user manual and visual showcase
-- `annotex-doc-zh.tex` / `annotex-doc-zh.pdf` — Chinese user manual and visual showcase
+- `annotex-doc.pdf` — English user manual and visual showcase
 - `examples/` — Reproducible example `.tex` sources and sample PDFs:
   - `sample-source.tex` / `sample-source.pdf` — 4-page sample article & book target PDF
   - `sample-chart.tex` / `sample-chart.pdf` — Embedded vector figure example
@@ -103,7 +102,6 @@
 - `README.md` — This file
 - `CHANGELOG.md` — Release history
 - `LICENSE` — LaTeX Project Public License (LPPL) v1.3c
-- `Makefile` — Build automation for demos, manuals, and CTAN archive
 
 ---
 
@@ -112,7 +110,7 @@
 If installing manually into your local `TEXMFHOME` tree:
 
 - Copy `annotex.sty` and `annotex.lua` to `TEXMFHOME/tex/latex/annotex/`
-- Copy `README.md`, `CHANGELOG.md`, `LICENSE`, `annotex-doc.*`, `annotex-doc-zh.*`, and `examples/` to `TEXMFHOME/doc/latex/annotex/`
+- Copy `README.md`, `CHANGELOG.md`, `LICENSE`, `annotex-doc.*` and `examples/` to `TEXMFHOME/doc/latex/annotex/`
 - Run `mktexlsr` (if required by your TeX distribution).
 
 ---
